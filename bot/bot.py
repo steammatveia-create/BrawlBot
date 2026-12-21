@@ -357,6 +357,13 @@ class Bot:
             self.ctl.hold_at(*(screen.click_at or pos), screen.hold_time)
             self.last_click[name] = now
             self.tap_unknown_until = time.monotonic() + screen.tap_unknown_after
+        elif screen and screen.action == "swipe" and now - self.last_click.get(name, 0) > screen.cooldown:
+            log(f"{name}: провожу по экрану несколько раз")
+            x, y = screen.click_at or pos
+            for _ in range(3):
+                self.ctl.drag(x, y + 80, x, y - 100, steps=14)
+            self.last_click[name] = now
+            self.tap_unknown_until = now + screen.tap_unknown_after
         elif screen and screen.action == "click" and now - self.last_click.get(name, 0) > screen.cooldown \
                 and now - self.shown[1] >= screen.wait_first:
             if name == "relogin":
