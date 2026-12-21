@@ -356,6 +356,8 @@ class Combat:
                 if now - previous_at > 0.35 or nearest(previous, enemy)[1] > 80:
                     return
             target, actions = enemy, self.cfg["intervals"].items()
+            if "super" in view.ready:
+                actions = sorted(actions, key=lambda item: item[0] != "super")
         else:
             if self.mode != "loot" or dist <= self.cfg["engage_range"]:
                 return
@@ -386,6 +388,10 @@ class Combat:
             else:
                 self.ctl.tap(action)
             self.next_tap[action] = now + random.uniform(lo, hi)
+            if action == "super":
+                # Не совмещаем нажатие ульты с обычным выстрелом.
+                self.next_tap["attack"] = max(self.next_tap.get("attack", 0), now + 0.20)
+                return
 
     def _lead(self, enemies, now):
         """Опережение для каждого врага: куда он сместится, пока летит снаряд (по движению между кадрами)."""

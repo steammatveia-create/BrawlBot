@@ -35,6 +35,12 @@ class SightTests(unittest.TestCase):
         bar[:, 40:70] = (50, 210, 240)
         self.assertIsNone(_own_health(bar, 69, 140, 140))
 
+    def test_health_digits_touching_left_edge(self):
+        hsv = np.zeros((720, 1280, 3), np.uint8)
+        hsv[250:261, :48] = (0, 0, 250)
+        hsv[261:270, :56] = (10, 210, 230)
+        self.assertEqual(len(list(_health_bars(hsv))), 1)
+
     def test_partial_digits_at_top_edge(self):
         hsv = np.full((720, 1280, 3), (122, 130, 100), np.uint8)
         hsv[:8, 700:732] = (0, 0, 248)
@@ -48,12 +54,18 @@ class SightTests(unittest.TestCase):
         hsv[88:106, 370:910] = (0, 220, 230)
         self.assertTrue(Sight._mates_down(hsv))
 
-    def test_super_button_colour_and_border(self):
-        hsv = np.zeros((720, 1280, 3), np.uint8)
-        cv2.circle(hsv, (1040, 601), 23, (108, 230, 225), -1)
-        self.assertFalse(_ready_skills(hsv))
-        cv2.circle(hsv, (1040, 601), 23, (25, 230, 225), -1)
-        self.assertEqual(_ready_skills(hsv), {"super"})
+    def test_super_both_layouts_ignore_partial_charge_and_glowing_rim(self):
+        for x, y, r in ((1040, 602, 30), (978, 572, 38)):
+            with self.subTest(x=x):
+                hsv = np.zeros((720, 1280, 3), np.uint8)
+                cv2.circle(hsv, (x, y), r, (23, 220, 255), -1)
+                self.assertNotIn("super", _ready_skills(hsv))
+                cv2.circle(hsv, (x, y), r - 5, (108, 230, 225), -1)
+                cv2.circle(hsv, (x, y), r // 3, (0, 0, 255), -1)
+                self.assertNotIn("super", _ready_skills(hsv))
+                cv2.circle(hsv, (x, y), r - 5, (21, 220, 255), -1)
+                cv2.circle(hsv, (x, y), r // 3, (0, 0, 255), -1)
+                self.assertEqual(_ready_skills(hsv), {"super"})
 
     def test_loading_needs_bar_and_percentage(self):
         frame = np.zeros((720, 1280, 3), np.uint8)
@@ -186,6 +198,17 @@ class CombatTests(unittest.TestCase):
         self.ctl.tap.assert_not_called()
         self.c._shoot(View(enemies=[(740, 360, 1)]), self.me, 12)
         self.ctl.tap.assert_any_call("attack")
+
+    def test_super_priority_and_cooldown(self):
+        view = View(me=self.me, ammo=3, ready={"super"})
+        self.c._shoot(view, self.me, 9)
+        self.ctl.tap.assert_not_called()
+        view.enemies = [(740, 360, 1)]
+        self.c._shoot(view, self.me, 10)
+        self.c._shoot(view, self.me, 10.1)
+        self.ctl.tap.assert_called_once_with("super")
+        self.c._shoot(view, self.me, 10.3)
+        self.ctl.tap.assert_called_with("attack")
 
     def test_unavailable_skills_are_skipped(self):
         view = View(me=self.me, enemies=[(740, 360, 1)])

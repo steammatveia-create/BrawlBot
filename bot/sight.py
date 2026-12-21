@@ -176,7 +176,7 @@ def _health_bars(hsv):
             continue
         # У цифр здоровья есть тёмный контур. Белый рис над оранжевой
         # стеной на «Лесных лилиях» проходит проверку цвета, но без контура.
-        roi = np.s_[max(0, y - 3):bottom + 3, x - 3:x + w + 3]
+        roi = np.s_[max(0, y - 3):bottom + 3, max(0, x - 3):x + w + 3]
         digits = white[roi]
         outline = cv2.dilate(digits, np.ones((7, 7), np.uint8)) > digits
         weak_outline = np.count_nonzero((hsv[roi][:, :, 2] < 116) & outline) < 0.30 * outline.sum()
@@ -208,12 +208,29 @@ def _health_bars(hsv):
             break
 
 
+def _super_ready(hsv):
+    # Без гаджета и с гаджетом кнопка отличается размером и положением.
+    # Внешняя жёлтая дуга показывает неполный заряд. Смотрим внутри неё:
+    # золотая заливка вокруг белого черепа сохраняется и при вспышке.
+    for x, y, radius in ((1040, 602, 30), (978, 572, 38)):
+        tile = hsv[y-radius:y+radius, x-radius:x+radius]
+        gold = cv2.inRange(tile, (8, 110, 135), (39, 255, 255))
+        if cv2.countNonZero(gold) < 0.24 * gold.size:
+            continue
+        yy, xx = np.ogrid[-radius:radius, -radius:radius]
+        r2 = xx**2 + yy**2
+        ring = (r2 > (radius * 0.58)**2) & (r2 < (radius * 0.77)**2)
+        white = cv2.inRange(tile, (0, 0, 180), (180, 105, 255))
+        if (gold[ring] > 0).mean() >= 0.40 and (white[r2 < (radius * 0.49)**2] > 0).mean() >= 0.20:
+            return True
+    return False
+
+
 def _ready_skills(hsv):
     # Стандартный интерфейс 1280x720. Проверяем цвет кнопки и тёмный
     # ободок, чтобы не принять за неё одноцветную часть карты.
-    ready = set()
+    ready = {"super"} if _super_ready(hsv) else set()
     for key, x, y, radius, lo, hi in (
-        ("super", 1040, 601, 30, 14, 36),
         ("gadget", 1101, 657, 26, 42, 87),
         ("hypercharge", 964, 665, 26, 128, 169),
     ):
