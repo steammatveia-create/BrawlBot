@@ -308,7 +308,7 @@ screens:
     template: templates/daily_wins.png
     region: [0, 0, 460, 110]
     threshold: 0.8
-    action: click
+    action: swipe
     click_at: [640, 400]
     cooldown: 1.5
     tap_unknown_after: 6
