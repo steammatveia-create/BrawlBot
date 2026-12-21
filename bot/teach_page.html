@@ -1,0 +1,588 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<title>Обучение бота</title>
+<style>
+:root { --bg:#14171f; --panel:#1d212c; --line:#2f3543; --text:#e8eaf0; --dim:#9aa3b5; --accent:#3b82f6; --good:#22c55e; --bad:#ef4444; }
+* { box-sizing:border-box; }
+html, body { height:100%; margin:0; background:var(--bg); color:var(--text); font:14px/1.4 "Segoe UI",system-ui,sans-serif; }
+#app { display:grid; grid-template-columns:minmax(0,1fr) 370px; height:100%; }
+#stage { display:flex; flex-direction:column; min-width:0; }
+#top { display:flex; align-items:center; gap:10px; padding:8px 12px; border-bottom:1px solid var(--line); flex-wrap:wrap; }
+#count { font-weight:600; }
+#hint { color:var(--dim); flex:1; min-width:200px; }
+#knows { width:100%; color:#fde68a; font-weight:600; }
+#knows:empty { display:none; }
+#view-wrap { flex:1; display:flex; align-items:center; justify-content:center; min-height:0; padding:8px; position:relative; }
+canvas { display:block; background:#000; cursor:crosshair; border-radius:4px; }
+#empty { position:absolute; inset:0; display:none; align-items:center; justify-content:center; text-align:center; padding:40px; color:var(--dim); font-size:16px; }
+aside { background:var(--panel); border-left:1px solid var(--line); padding:8px 12px; overflow-y:auto; display:flex; flex-direction:column; gap:5px; }
+aside > * { flex-shrink:0; }
+h2 { margin:0; font-size:12px; font-weight:600; color:var(--dim); text-transform:uppercase; letter-spacing:.04em; }
+.classes { display:grid; grid-template-columns:1fr 1fr; gap:1px 4px; }
+#learn { width:auto; padding:7px 18px; }
+.cls { display:flex; align-items:center; gap:6px; width:100%; padding:2px 6px; font-size:13px; white-space:nowrap; background:transparent; border:1px solid transparent; border-radius:6px; color:var(--text); text-align:left; cursor:pointer; font:inherit; }
+.cls:hover { background:#272c39; }
+.cls.on { background:#272c39; border-color:var(--accent); }
+button.sub.on { border-color:var(--accent); background:#1e3a8a; }
+.dot { width:14px; height:14px; border-radius:3px; flex:none; }
+.key { margin-left:auto; color:var(--dim); font-size:12px; border:1px solid var(--line); border-radius:4px; padding:0 5px; }
+#cls-hint { color:var(--dim); min-height:40px; }
+button.main, button.sub { width:100%; padding:7px; border-radius:6px; border:1px solid var(--line); font:inherit; cursor:pointer; color:var(--text); background:#272c39; }
+button.main { background:var(--accent); border-color:var(--accent); font-weight:600; }
+button.sub:hover { background:#323847; }
+button.main:hover { filter:brightness(1.1); }
+.row { display:flex; gap:6px; }
+.row > * { flex:1; }
+select, textarea { background:#272c39; color:var(--text); border:1px solid var(--line); border-radius:6px; font:inherit; padding:6px; }
+textarea { width:100%; resize:vertical; min-height:54px; }
+label.check { display:flex; align-items:center; gap:8px; cursor:pointer; }
+input[type=range] { width:100%; }
+#status { color:var(--dim); font-size:12px; }
+dialog { background:var(--panel); color:var(--text); border:1px solid var(--line); border-radius:10px; width:min(680px,92vw); padding:18px; }
+dialog::backdrop { background:rgba(0,0,0,.6); }
+dialog h3 { margin:0 0 10px; font-size:17px; }
+#result { list-style:none; margin:0 0 14px; padding:0; display:grid; gap:6px; }
+#result li { padding-left:22px; position:relative; }
+#result li::before { position:absolute; left:0; font-weight:700; }
+#result li.ok::before { content:"✓"; color:var(--good); }
+#result li.no::before { content:"–"; color:var(--dim); }
+kbd { border:1px solid var(--line); border-radius:4px; padding:0 4px; font:inherit; font-size:12px; color:var(--dim); }
+@media (max-width:900px) { #app { grid-template-columns:minmax(0,1fr); grid-template-rows:minmax(0,1fr) auto; } aside { border-left:0; border-top:1px solid var(--line); max-height:45vh; } }
+</style>
+</head>
+<body>
+<div id="app">
+  <div id="stage">
+    <div id="top">
+      <span id="count">Загружаю…</span>
+      <select id="filter" aria-label="Какие снимки показывать">
+        <option value="new">Новые</option>
+        <option value="done">Готовые</option>
+        <option value="changed">Где видно выученное</option>
+        <option value="all">Все</option>
+        <option value="menu">Незнакомые экраны</option>
+      </select>
+      <span id="hint"></span>
+      <button class="main" id="learn">Научить бота</button>
+      <div id="knows"></div>
+    </div>
+    <div id="view-wrap">
+      <canvas id="view" width="1280" height="720"></canvas>
+      <div id="empty"></div>
+    </div>
+  </div>
+  <aside>
+    <h2>Бой</h2>
+    <div class="classes" id="fight"></div>
+    <h2>Здоровье</h2>
+    <div class="classes" id="hp"></div>
+    <div id="menu-box">
+      <h2>Незнакомый экран</h2>
+      <div class="classes" id="menu"></div>
+      <button class="sub" id="wait">Здесь ждать, ничего не нажимать <kbd>H</kbd></button>
+    </div>
+    <h2>Исправить</h2>
+    <div class="classes" id="fix"></div>
+    <div id="cls-hint"></div>
+    <div id="brush-box">
+      <h2>Размер кисти</h2>
+      <input type="range" id="brush" min="4" max="50" value="16" aria-label="Размер кисти">
+    </div>
+    <label class="check"><input type="checkbox" id="show" checked> Показывать, что видит бот <kbd>B</kbd></label>
+    <button class="sub" id="accept">Верно всё, что видит бот <kbd>A</kbd></button>
+    <div class="row">
+      <button class="sub" id="undo">Отменить <kbd>Z</kbd></button>
+      <button class="sub" id="bad">Плохой кадр <kbd>X</kbd></button>
+    </div>
+    <div class="row">
+      <button class="sub" id="prev">← Назад</button>
+      <button class="sub" id="next">Вперёд →</button>
+    </div>
+    <button class="main" id="done">Готово, дальше <kbd style="color:#dbeafe;border-color:#93c5fd">Пробел</kbd></button>
+    <textarea id="note" placeholder="Заметка: что бот должен тут делать, если это не обвести"></textarea>
+    <div id="status"></div>
+  </aside>
+</div>
+<dialog id="dlg">
+  <h3>Что бот выучил</h3>
+  <ul id="result"></ul>
+  <div class="row">
+    <button class="main" id="dlg-show">Показать на снимках</button>
+    <button class="sub" id="dlg-close">Понятно</button>
+    <button class="sub" id="forget">Забыть выученное</button>
+  </div>
+</dialog>
+<script>
+const $ = id => document.getElementById(id);
+const canvas = $("view"), ctx = canvas.getContext("2d");
+const HIT = 8;  // шире этого курсор сдвинули — это рисование, а не клик
+const CLOSE_DIST = 16;  // клик так близко к первому углу замыкает фигуру
+// отдельные слои: ластик стирает с них, а снимок под ними остаётся
+const paint = Object.assign(document.createElement("canvas"), {width: 1280, height: 720}), pctx = paint.getContext("2d");
+const botLayer = Object.assign(document.createElement("canvas"), {width: 1280, height: 720}), bctx = botLayer.getContext("2d");
+let classes = [], byId = {}, frames = [], all = [], pos = 0, cur = null, tool = "wall", drawing = null, corners = null, mouse = null, saveTimer = null, loadId = 0, learnedFrames = new Set();
+
+async function api(path, body) {
+  const options = body === undefined ? {} : {method: "POST", headers: {"X-Teach": "1", "Content-Type": "application/json"}, body: JSON.stringify(body)};
+  const r = await fetch(path, options);
+  if (!r.ok) throw new Error((await r.json()).error || r.status);
+  return r.json();
+}
+function setTool(id) {
+  finishCorners();
+  tool = id;
+  document.querySelectorAll(".cls").forEach(b => b.classList.toggle("on", b.dataset.id === id));
+  const c = byId[id];
+  $("cls-hint").textContent = c.hint;
+  $("brush-box").style.display = c.tool === "brush" ? "" : "none";
+  draw();
+}
+function buildClasses() {
+  for (const c of classes) {
+    if (!$(c.group)) continue;  // старый класс: только показывать уже поставленные метки
+    const b = document.createElement("button");
+    b.className = "cls"; b.dataset.id = c.id; b.title = c.hint;
+    b.innerHTML = `<span class="dot" style="background:${c.color}"></span>${c.name}<span class="key">${c.key}</span>`;
+    b.onclick = () => setTool(c.id);
+    $(c.group).appendChild(b);
+  }
+}
+function fit() {
+  const wrap = $("view-wrap"), W = wrap.clientWidth - 16, H = wrap.clientHeight - 16;
+  const k = Math.max(Math.min(W / 1280, H / 720), .1);
+  canvas.style.width = Math.floor(1280 * k) + "px";
+  canvas.style.height = Math.floor(720 * k) + "px";
+}
+function matches(x) {
+  const f = $("filter").value;
+  if (f === "menu") return x.state !== "bad" && x.kind === "menu";  // меню — только если выбрать их отдельно
+  if (x.kind !== "combat") return false;
+  if (f === "changed") return learnedFrames.has(x.name);
+  return x.state !== "bad" && (f === "all" || (f === "new" ? x.state === "new" || x.state === "started" : x.state === "done"));
+}
+async function filterChanged() {  // считается по всем снимкам, это несколько секунд
+  finishCorners();
+  $("count").textContent = "Ищу снимки, где видно выученное…";
+  learnedFrames = new Set(await api("/api/changed"));
+  applyFilter();
+}
+function knowsText(bot) {  // что бот выучил, заметно на этом снимке
+  const parts = bot.changes.map(c => c.name + (c.added ? ` +${c.added}% экрана` : "") + (c.removed ? ` −${c.removed}% экрана` : ""));
+  const r = bot.rules;
+  if (r.wait) parts.push("на этом экране ждёт и ничего не нажимает");
+  if (r.press && r.press.length) parts.push("нажмёт зелёную рамку");
+  if (r.never && r.never.length) parts.push("не нажмёт красную рамку");
+  const learned = parts.length ? "Бот выучил: " + parts.join("; ") + (bot.changes.length ? ". Новое — в белой обводке, забытое — красным" : "") : "";
+  return bot.map ? `Карта «${bot.map}»: стены, кусты и вода взяты из настоящей раскладки, размечать их не нужно. ${learned}` : learned;
+}
+function applyFilter() {
+  frames = all.filter(matches);
+  pos = 0;
+  show();
+}
+function countText() {
+  return frames.length ? `Снимок ${pos + 1} из ${frames.length}, снят ${frames[pos].time}` : "Снимков нет";
+}
+async function addNewFrames() {  // бот и окно копят снимки на ходу: новые идут сразу за текущим, он сам не меняется
+  const have = new Set(all.map(x => x.name));
+  const fresh = (await api("/api/frames")).filter(x => !have.has(x.name));
+  all.unshift(...fresh);
+  const before = frames.length;
+  frames.splice(pos + 1, 0, ...fresh.filter(matches));
+  if (!before && frames.length) show();
+  else if (frames.length) $("count").textContent = countText();
+}
+async function reload() {
+  all = await api("/api/frames");
+  applyFilter();
+}
+function emptyText() {
+  return $("filter").value === "new" && all.length
+    ? "Новые снимки кончились. Бот снимает бой сам, пока играет: свежие появятся здесь."
+    : "Снимков пока нет. Бот снимает бой сам, пока играет. F7 — снять кадр прямо сейчас, если BlueStacks на переднем плане.";
+}
+async function show() {
+  finishCorners();
+  await flush();
+  const id = ++loadId;
+  fit();
+  $("count").textContent = countText();
+  $("empty").style.display = frames.length ? "none" : "flex";
+  $("empty").textContent = frames.length ? "" : emptyText();
+  canvas.style.visibility = frames.length ? "" : "hidden";
+  if (!frames.length) { cur = null; return; }
+  const f = frames[pos];
+  const data = await api("/api/frame/" + f.name);
+  const img = await loadImage("/img/" + f.name);
+  const overlay = await loadImage(data.bot.overlay);
+  if (id !== loadId) return;
+  cur = {name: f.name, kind: f.kind, labels: data.labels, bot: data.bot, img, overlay};
+  $("note").value = cur.labels.note || "";
+  $("hint").textContent = f.kind === "combat"
+    ? "Заливка и пунктир — то, что видит бот. Верно — кликни по пунктиру. Чего нет — обведи рамкой или кликами по углам. Лишнее — сотри ластиком (E). Круги — кнопки игры: их можно не обходить."
+    : "Обведи кнопку, которую бот должен нажимать на этом экране, или ту, что нельзя.";
+  const group = byId[tool].group;
+  if (group !== "fix" && (f.kind === "combat") === (group === "menu")) setTool(f.kind === "combat" ? "wall" : "press");
+  $("menu-box").style.display = f.kind === "menu" ? "" : "none";
+  $("wait").classList.toggle("on", !!cur.labels.wait);
+  $("knows").textContent = knowsText(data.bot);
+  fit();
+  draw();
+}
+function loadImage(src) {
+  return new Promise((ok, fail) => { const i = new Image(); i.onload = () => ok(i); i.onerror = fail; i.src = src; });
+}
+function sameBox(a, b) { return a.cls === b.cls && a.box.every((v, k) => Math.abs(v - b.box[k]) < 2); }
+function accepted(s) { return cur.labels.items.some(i => i.box && i.fromBot && sameBox(i, s)); }
+function rejected(s) { return (cur.labels.rejected || []).some(r => sameBox(r, s)); }
+function pending(s) { return !accepted(s) && !rejected(s); }
+function draw() {
+  if (!cur) return;
+  const strokes = cur.labels.items.filter(i => i.pts || i.area || i.poly);
+  if (drawing && (drawing.pts || drawing.area)) strokes.push(drawing);
+  ctx.imageSmoothingEnabled = true;
+  ctx.drawImage(cur.img, 0, 0, 1280, 720);
+  if ($("show").checked) {
+    bctx.globalCompositeOperation = "source-over";
+    bctx.clearRect(0, 0, 1280, 720);
+    bctx.imageSmoothingEnabled = false;
+    bctx.drawImage(cur.overlay, 0, 0, 1280, 720);
+    bctx.globalCompositeOperation = "destination-out";
+    for (const s of strokes) if (s.cls === "erase") strokeOn(bctx, s, "#000");
+    ctx.drawImage(botLayer, 0, 0);
+    for (const s of cur.bot.objects) if (pending(s)) drawBox(s, true);
+    for (const [boxes, name, color] of [[cur.bot.rules.press, "Бот нажмёт", "#22c55e"], [cur.bot.rules.never, "Бот не нажмёт", "#ef4444"]]) {
+      for (const [x1, y1, x2, y2] of boxes || []) {
+        ctx.lineWidth = 4; ctx.strokeStyle = color; ctx.strokeRect(x1, y1, x2 - x1, y2 - y1);
+        ctx.font = "600 15px 'Segoe UI', sans-serif";
+        const top = y2 + 22 < 720 ? y2 : y1 - 22;
+        ctx.fillStyle = color; ctx.fillRect(x1, top, ctx.measureText(name).width + 8, 22);
+        ctx.fillStyle = "#fff"; ctx.fillText(name, x1 + 4, top + 16);
+      }
+    }
+    if (cur.kind === "combat") {  // кнопки игры: под ними бот стены не ищет
+      ctx.setLineDash([4, 6]); ctx.lineWidth = 1.5; ctx.strokeStyle = "rgba(255,255,255,.6)";
+      for (const [x, y, r] of cur.bot.hud) { ctx.beginPath(); ctx.arc(x, y, r, 0, 7); ctx.stroke(); }
+      ctx.setLineDash([]);
+    }
+  }
+  pctx.globalCompositeOperation = "source-over";
+  pctx.clearRect(0, 0, 1280, 720);
+  for (const s of strokes) {
+    pctx.globalCompositeOperation = s.cls === "erase" ? "destination-out" : "source-over";
+    strokeOn(pctx, s, s.cls === "erase" ? "#000" : byId[s.cls].color);
+  }
+  ctx.globalAlpha = .55;
+  ctx.drawImage(paint, 0, 0);
+  ctx.globalAlpha = 1;
+  for (const item of cur.labels.items) if (item.box && !item.area) drawBox(item);
+  if (drawing && drawing.box && !drawing.area) drawBox(drawing);
+  if (corners) drawCorners();
+  if (mouse && !drawing && byId[tool].tool === "brush") {
+    ctx.beginPath(); ctx.arc(mouse.x, mouse.y, +$("brush").value, 0, 7);
+    ctx.strokeStyle = "#fff"; ctx.lineWidth = 1.5; ctx.stroke();
+  }
+}
+function drawBox(item, dashed) {
+  const c = byId[item.cls], [x1, y1, x2, y2] = item.box;
+  ctx.setLineDash(dashed ? [7, 5] : []);
+  ctx.lineWidth = dashed ? 2 : 3;
+  ctx.strokeStyle = c.color;
+  ctx.strokeRect(x1, y1, x2 - x1, y2 - y1);
+  ctx.setLineDash([]);
+  ctx.font = "600 15px 'Segoe UI', sans-serif";
+  const w = ctx.measureText(c.name).width + 8;
+  const top = y1 > 22 ? y1 - 20 : y1;
+  ctx.fillStyle = c.color; ctx.globalAlpha = dashed ? .7 : 1;
+  ctx.fillRect(x1 - 1, top, w, 20);
+  ctx.globalAlpha = 1;
+  ctx.fillStyle = "#fff";
+  ctx.fillText(c.name, x1 + 3, top + 15);
+}
+function polygonPath(c, pts) {
+  c.beginPath();
+  pts.forEach(([x, y], i) => i ? c.lineTo(x, y) : c.moveTo(x, y));
+  c.closePath();
+}
+function drawCorners() {  // фигура ещё не замкнута: сразу видно, что закрасится; первый угол крупнее — по нему замыкают
+  const color = byId[corners.cls].color;
+  polygonPath(ctx, mouse ? [...corners.poly, [mouse.x, mouse.y]] : corners.poly);
+  ctx.globalAlpha = .35; ctx.fillStyle = color; ctx.fill(); ctx.globalAlpha = 1;
+  ctx.strokeStyle = color; ctx.lineWidth = 2; ctx.stroke();
+  corners.poly.forEach(([x, y], i) => {
+    ctx.beginPath(); ctx.arc(x, y, i ? 4 : 8, 0, 7);
+    ctx.fillStyle = i ? "#fff" : color; ctx.fill();
+    ctx.strokeStyle = "#fff"; ctx.lineWidth = 2; ctx.stroke();
+  });
+}
+function finishCorners() {
+  if (!corners) return;
+  const shape = corners;
+  corners = null;
+  if (shape.poly.length >= 3) { cur.labels.items.push(shape); touch(); } else draw();
+}
+function addCorner(p) {
+  const pts = corners.poly, [x0, y0] = pts[0], [xl, yl] = pts[pts.length - 1];
+  if (pts.length >= 3 && Math.hypot(p.x - x0, p.y - y0) <= CLOSE_DIST) return finishCorners();
+  if (Math.hypot(p.x - xl, p.y - yl) > 3) pts.push([p.x, p.y]);  // второй клик двойного не считается новым углом
+  draw();
+}
+function dropCorner() {
+  corners.poly.pop();
+  if (!corners.poly.length) corners = null;
+  draw();
+}
+function strokeOn(c, item, color) {
+  if (item.area) {
+    const [x1, y1, x2, y2] = item.box;
+    c.fillStyle = color;
+    c.fillRect(x1, y1, x2 - x1, y2 - y1);
+    return;
+  }
+  if (item.poly) {
+    polygonPath(c, item.poly);
+    c.fillStyle = color;
+    c.fill();
+    return;
+  }
+  c.strokeStyle = color;
+  c.lineWidth = item.r * 2; c.lineCap = c.lineJoin = "round";
+  c.beginPath();
+  item.pts.forEach(([x, y], i) => i ? c.lineTo(x, y) : c.moveTo(x, y));
+  if (item.pts.length === 1) c.lineTo(item.pts[0][0] + .1, item.pts[0][1]);
+  c.stroke();
+}
+function touches(stroke, b) {
+  return stroke.pts.some(([x, y]) => x >= b[0] - stroke.r && x <= b[2] + stroke.r && y >= b[1] - stroke.r && y <= b[3] + stroke.r);
+}
+function eraseBoxes(stroke) {  // рамки под ластиком: свои убрать, пунктир бота больше не показывать
+  stroke.removed = cur.labels.items.filter(i => i.box && !i.area && touches(stroke, i.box));
+  cur.labels.items = cur.labels.items.filter(i => !stroke.removed.includes(i));
+  stroke.rejected = cur.bot.objects.filter(s => pending(s) && touches(stroke, s.box));
+  cur.labels.rejected = [...(cur.labels.rejected || []), ...stroke.rejected];
+}
+function restoreBoxes(stroke) {  // отменили ластик: вернуть то, что он убрал
+  if (stroke.cls !== "erase") return;
+  cur.labels.items.unshift(...(stroke.removed || []));  // в начало: следующая отмена снимет предыдущий штрих
+  cur.labels.rejected = (cur.labels.rejected || []).filter(r => !(stroke.rejected || []).some(x => sameBox(x, r)));
+}
+function point(e) {
+  const r = canvas.getBoundingClientRect();
+  return {x: Math.round(Math.min(Math.max((e.clientX - r.left) * 1280 / r.width, 0), 1280)),
+          y: Math.round(Math.min(Math.max((e.clientY - r.top) * 720 / r.height, 0), 720))};
+}
+function inside(b, p) { return p.x >= b[0] && p.x <= b[2] && p.y >= b[1] && p.y <= b[3]; }
+function insidePolygon(poly, p) {
+  let yes = false;
+  for (let i = 0, j = poly.length - 1; i < poly.length; j = i++) {
+    const [xi, yi] = poly[i], [xj, yj] = poly[j];
+    if ((yi > p.y) !== (yj > p.y) && p.x < (xj - xi) * (p.y - yi) / (yj - yi) + xi) yes = !yes;
+  }
+  return yes;
+}
+function suggestionAt(p) {
+  return $("show").checked ? cur.bot.objects.find(s => pending(s) && inside(s.box, p)) : null;
+}
+function itemAt(p) {
+  for (let i = cur.labels.items.length - 1; i >= 0; i--) {
+    const it = cur.labels.items[i];
+    if (it.box ? inside(it.box, p) : it.poly ? insidePolygon(it.poly, p) : it.pts.some(([x, y]) => Math.hypot(x - p.x, y - p.y) <= it.r + 3)) return i;
+  }
+  return -1;
+}
+function changed() {
+  clearTimeout(saveTimer);
+  saveTimer = setTimeout(flush, 300);
+  draw();
+}
+async function flush() {
+  clearTimeout(saveTimer);
+  saveTimer = null;
+  if (cur && cur.dirty !== false) { const c = cur; c.dirty = false; await api("/api/frame/" + c.name, c.labels); }
+}
+function touch() { if (cur) { cur.dirty = true; changed(); } }
+function acceptSuggestion(s) { cur.labels.items.push({cls: s.cls, box: [...s.box], fromBot: true}); touch(); }
+
+canvas.addEventListener("contextmenu", e => e.preventDefault());
+canvas.addEventListener("pointerdown", e => {
+  if (!cur) return;
+  const p = point(e);
+  if (e.button === 2) {
+    if (corners) return dropCorner();
+    const i = itemAt(p);
+    if (i >= 0) { restoreBoxes(cur.labels.items.splice(i, 1)[0]); touch(); }
+    return;
+  }
+  if (e.button !== 0) return;
+  if (corners) return addCorner(p);
+  canvas.setPointerCapture(e.pointerId);
+  const kind = byId[tool].tool;
+  drawing = kind === "brush"
+    ? {cls: tool, r: +$("brush").value, pts: [[p.x, p.y]], start: p}
+    : {cls: tool, box: [p.x, p.y, p.x, p.y], start: p, ...(kind === "area" ? {area: true} : {})};
+  draw();
+});
+canvas.addEventListener("pointermove", e => {
+  mouse = point(e);
+  if (drawing) {
+    if (drawing.box) drawing.box = [Math.min(drawing.start.x, mouse.x), Math.min(drawing.start.y, mouse.y), Math.max(drawing.start.x, mouse.x), Math.max(drawing.start.y, mouse.y)];
+    else {
+      const [x, y] = drawing.pts[drawing.pts.length - 1];
+      if (Math.hypot(x - mouse.x, y - mouse.y) >= 3) drawing.pts.push([mouse.x, mouse.y]);
+    }
+  }
+  draw();
+});
+canvas.addEventListener("pointerleave", () => { mouse = null; draw(); });
+canvas.addEventListener("pointerup", e => {
+  if (!drawing) return;
+  const d = drawing, p = point(e), moved = Math.hypot(p.x - d.start.x, p.y - d.start.y) >= HIT;
+  drawing = null;
+  delete d.start;
+  if (!moved && d.cls !== "erase") {  // клик без движения: подтвердить пунктир; для стен, кустов и газа — первый угол; кисть оставляет точку
+    const s = suggestionAt(p);
+    if (s) return acceptSuggestion(s);
+    if (d.area) corners = {cls: d.cls, poly: [[p.x, p.y]]};
+    if (d.box) return draw();
+  }
+  if (d.cls === "erase") eraseBoxes(d);
+  cur.labels.items.push(d);
+  touch();
+});
+canvas.addEventListener("pointercancel", () => { drawing = null; draw(); });
+canvas.addEventListener("dblclick", () => { if (corners && corners.poly.length >= 3) finishCorners(); });
+
+async function move(step) {
+  if (!frames.length) return;
+  finishCorners();
+  await flush();
+  pos = Math.min(Math.max(pos + step, 0), frames.length - 1);
+  show();
+}
+function setState(state) {
+  const f = all.find(x => x.name === cur.name);
+  if (f) f.state = state;
+}
+async function done() {
+  if (!cur) return;
+  finishCorners();
+  cur.labels.done = true; cur.dirty = true;
+  setState("done");
+  await flush();
+  if (pos >= frames.length - 1) { $("count").textContent = "Это был последний снимок"; return reload(); }
+  move(1);
+}
+async function bad() {
+  if (!cur) return;
+  corners = null;
+  cur.labels.bad = true; cur.dirty = true;
+  setState("bad");
+  await flush();
+  frames.splice(pos, 1);
+  pos = Math.min(pos, Math.max(frames.length - 1, 0));
+  cur = null;
+  show();
+}
+function toggleWait() {
+  if (!cur || cur.kind !== "menu") return;
+  cur.labels.wait = !cur.labels.wait;
+  $("wait").classList.toggle("on", cur.labels.wait);
+  touch();
+}
+function undo() {
+  if (corners) return dropCorner();
+  if (cur && cur.labels.items.length) { restoreBoxes(cur.labels.items.pop()); touch(); }
+}
+function acceptAll() {
+  if (!cur) return;
+  for (const s of cur.bot.objects) if (pending(s)) cur.labels.items.push({cls: s.cls, box: [...s.box], fromBot: true});
+  touch();
+}
+async function learn() {
+  finishCorners();
+  await flush();
+  const b = $("learn"), text = b.textContent;
+  b.disabled = true; b.textContent = "Учусь…";
+  try {
+    const lines = await api("/api/learn", {});
+    $("result").innerHTML = "";
+    for (const l of lines) {
+      const li = document.createElement("li");
+      li.className = l.ok ? "ok" : "no"; li.textContent = l.text;
+      $("result").appendChild(li);
+    }
+    $("dlg").showModal();
+    if (cur) show();
+  } catch (e) {
+    alert("Не получилось: " + e.message);
+  } finally {
+    b.disabled = false; b.textContent = text;
+  }
+}
+async function status() {
+  try {
+    const s = await api("/api/status");
+    const parts = [s.capture, `Снимков боя: ${s.fights}, готово: ${s.done}`];
+    if (s.importing) parts.push(`Разбираю старые снимки: ещё ${s.importing}`);
+    if (s.learned) parts.push("Выученное есть: бот подхватит его перед следующим матчем");
+    $("status").textContent = parts.join(". ");
+    if (s.newest && !all.some(x => x.name === s.newest)) addNewFrames();
+  } catch (e) {
+    $("status").textContent = "Нет связи с ботом обучения";
+  }
+}
+
+document.addEventListener("keydown", e => {
+  if (e.target === $("note") || $("dlg").open) return;
+  const c = classes.find(x => x.code === e.code);
+  if (c && !e.ctrlKey) { setTool(c.id); return; }
+  if (e.code === "KeyZ") { e.preventDefault(); undo(); }
+  else if (e.code === "Escape") { corners = null; draw(); }
+  else if (e.code === "Space" || e.code === "Enter") { e.preventDefault(); corners ? finishCorners() : done(); }
+  else if (e.code === "ArrowRight") move(1);
+  else if (e.code === "ArrowLeft") move(-1);
+  else if (e.code === "KeyX") bad();
+  else if (e.code === "KeyA") acceptAll();
+  else if (e.code === "KeyH") toggleWait();
+  else if (e.code === "KeyB") { $("show").checked = !$("show").checked; draw(); }
+  else if (e.code === "BracketLeft") { $("brush").value = +$("brush").value - 3; draw(); }
+  else if (e.code === "BracketRight") { $("brush").value = +$("brush").value + 3; draw(); }
+});
+$("filter").onchange = () => $("filter").value === "changed" ? filterChanged() : applyFilter();
+$("show").onchange = draw;
+$("brush").oninput = draw;
+$("accept").onclick = acceptAll;
+$("wait").onclick = toggleWait;
+$("undo").onclick = undo;
+$("bad").onclick = bad;
+$("prev").onclick = () => move(-1);
+$("next").onclick = () => move(1);
+$("done").onclick = done;
+$("learn").onclick = learn;
+$("dlg-close").onclick = () => $("dlg").close();
+$("dlg-show").onclick = () => { $("dlg").close(); $("filter").value = "changed"; filterChanged(); };
+$("forget").onclick = async () => {
+  if (!confirm("Забыть всё, что бот выучил? Разметка останется, научить можно будет снова.")) return;
+  await api("/api/forget", {});
+  $("dlg").close();
+  if (cur) show();
+  status();
+};
+$("note").oninput = () => { if (cur) { cur.labels.note = $("note").value; touch(); } };
+window.addEventListener("resize", fit);
+for (const b of document.querySelectorAll("button")) b.addEventListener("click", () => b.blur());
+
+(async () => {
+  classes = await api("/api/classes");
+  classes.forEach(c => byId[c.id] = c);
+  buildClasses();
+  setTool("wall");
+  await reload();
+  status();
+  setInterval(status, 5000);
+})();
+</script>
+</body>
+</html>

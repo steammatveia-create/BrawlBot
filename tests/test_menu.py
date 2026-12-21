@@ -1,0 +1,182 @@
+"""Проверка меню без отправки ввода в игру. Кадры BlueStacks остаются на компьютере."""
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import Mock, call, patch
+
+import cv2
+import numpy as np
+
+from bot.config import ROOT, load_config
+from bot.menu import Menu, _card_pos, _grid_prestige, _lobby_number, _same_name
+from bot.roster import Roster, card_trophies, catalog, total
+from bot.vision import load_image
+
+FRAMES = ROOT / "_build" / "menu_checks"
+
+
+def frame(name):
+    return load_image(FRAMES / (name + ".png"))
+
+
+class MenuChecks(unittest.TestCase):
+    def setUp(self):
+        self.cfg = load_config()
+        self.win, self.ctl = Mock(), Mock()
+        self.menu = Menu(self.cfg["menu"], ROOT, self.win, self.ctl, catalog(self.cfg).values())
+        self.enterContext(patch("bot.menu.log"))
+        self.enterContext(patch("bot.menu.time.sleep"))
+        self.enterContext(patch("bot.menu.paste"))
+
+    def test_similar_names_and_skin(self):
+        self.assertFalse(_same_name("", "ЭШ"))
+        self.assertFalse(_same_name("БОЛТ", "БО"))
+        self.assertIsNone(self.menu._identity("БО", "БОЛТ", "БО"))
+        self.assertIsNone(self.menu._identity("БРОК", "БРОК", "БУЛЛ"))
+        self.assertIsNone(self.menu._identity("ЛОЛА", "РОЗА"))
+        self.assertEqual(self.menu._identity("ДДГ", "ДАГ", "ДАГ"), "ДАГ")
+        self.assertEqual(self.menu._identity("ЭЛЬ ПРИМО", "МАЖОРДОМ"), "ЭЛЬ ПРИМО")
+        self.assertEqual(self.menu._identity("8-БИТ", "8-БИТ"), "8-БИТ")
+        self.assertEqual(self.menu._identity("РЭЙ", "РЭЙ"), "РЭЙ")
+        self.assertIsNone(self.menu._identity("КОБАО", "КОЕМО"))
+
+    def test_lobby_needs_more_than_one_frame(self):
+        self.menu.locate = Mock(return_value=(1105, 652))
+        with patch("bot.menu._lobby_number", side_effect=[72, None, 2, 72, 2, 2]):
+            self.assertIsNone(self.menu.lobby_trophies())
+            self.assertEqual(self.menu.lobby_trophies(), 2)
+
+    def test_disagreeing_trophy_reads(self):
+        def lines(*readings):
+            return [[Mock(text=text)] for text in readings]
+        with patch("bot.roster.ocr.read_white", side_effect=lines("1/1000", "161/1000", "161/1000")):
+            self.assertEqual(card_trophies(None), 161)
+        with patch("bot.roster.ocr.read_white", side_effect=lines("652/150", "652/150", "652/750")):
+            self.assertIsNone(card_trophies(None))
+        with patch("bot.roster.ocr.read_white", side_effect=lines("олооо", "0/1000", "0/1000")):
+            self.assertEqual(card_trophies(None), 0)
+
+    def test_console_keeps_unknown_rows_on_disk(self):
+        with tempfile.TemporaryDirectory() as path:
+            roster = Roster(Path(path) / "roster.json")
+            for name in ("БУЛЛ", "КОБАО", "РЭЙ"):
+                roster.update(dict(name=name, prestige=0, trophies=19, verified=name == "РЭЙ"))
+            before = roster.path.read_bytes()
+            self.assertEqual({b["name"] for b in roster.recognized(self.cfg)}, {"БУЛЛ", "РЭЙ"})
+            self.assertEqual(roster.path.read_bytes(), before)
+            self.assertIsNotNone(Roster(roster.path).get("КОБАО"))
+
+    def test_locked_page_cannot_be_accepted_from_memory(self):
+        self.menu.current = "БЕРРИ"
+        self.menu.list_card_name = Mock(return_value="БЕРРИ")
+        self.menu.wait_for = Mock(return_value=None)
+        self.menu.locate = Mock(side_effect=lambda key, _: key == "list")
+        self.win.grab.return_value = np.zeros((720, 1280, 3), np.uint8)
+        with patch("bot.menu._card_pos", return_value=(340, 190)), \
+                patch("bot.menu.ocr.read_white", return_value=[Mock(text="РАЗБЛОКИРОВАТЬ")]):
+            self.assertIsNone(self.menu._inspect_card(0, "БЕРРИ"))
+        self.ctl.click.assert_called_once_with(340, 190)
+        self.assertIn("БЕРРИ", self.menu.locked)
+        self.assertIsNone(self.menu.select_by_name("БЕРРИ"))
+        self.ctl.click.assert_called_once_with(340, 190)
+
+    def test_reset_scrolled_list_and_refuse_filtered_result(self):
+        self.menu._open_brawlers = Mock(return_value=True)
+        self.menu._clear_search = Mock()
+        self.menu.wait_for = Mock(return_value=True)
+        self.menu.locate = Mock(side_effect=[(188, 96), None, (400, 99), None])
+        self.assertTrue(self.menu.open_sorted_list())
+        self.ctl.drag.assert_called_once()
+        self.menu.locate.side_effect = [(400, 99), (1148, 35)]
+        self.assertFalse(self.menu.open_sorted_list())
+        self.menu.locate.side_effect = [(188, 96), None] * 4
+        self.assertFalse(self.menu.open_sorted_list())
+
+    def test_stale_selection_never_counts_as_success(self):
+        info = dict(name="БУЛЛ", prestige=1, trophies=161)
+        self.menu.locate = Mock(return_value=(170, 658))
+        self.menu.card_info = Mock(return_value=dict(info, name="БРОК"))
+        self.assertIsNone(self.menu._confirm_card(info))
+        self.ctl.click.assert_not_called()
+        self.menu.card_info.return_value = info
+        self.menu.wait_for = Mock(return_value=None)
+        self.assertIsNone(self.menu._confirm_card(info))
+        self.menu.wait_for.return_value = (1105, 652)
+        self.menu.lobby_trophies = Mock(return_value=65)
+        self.assertIsNone(self.menu._confirm_card(info))
+        self.assertIsNone(self.menu.current)
+
+
+@unittest.skipUnless((FRAMES / "bull_results.png").exists(), "Нет локальных кадров проверки BlueStacks")
+class RecordedMenus(unittest.TestCase):
+    def setUp(self):
+        cfg = load_config()
+        self.win, self.ctl = Mock(), Mock()
+        self.menu = Menu(cfg["menu"], ROOT, self.win, self.ctl, catalog(cfg).values())
+        self.enterContext(patch("bot.menu.time.sleep"))
+        self.enterContext(patch("bot.menu.log"))
+        self.paste = self.enterContext(patch("bot.menu.paste"))
+
+    def test_all_names_and_prestiges(self):
+        cases = {
+            "list_stable": ("ШЕЛЛИ|НИТА|КОЛЬТ|БУЛЛ|БРОК|ЭЛЬ ПРИМО|БАРЛИ|ПОКО|РОЗА", "111111120"),
+            "sorted": ("РЭЙ|ЧАРЛИ|ВЕНДИ|РОЗА|ЛОЛА|БОЛТ|ПЭМ|ДЖИН|НАНИ", "000000000"),
+            "descending": ("БАЙРОН|КОРДЕЛИУС|ЧЕСТЕР|ТИК|ПОКО|ВОЛЬТ|МОРТИС|ЭДГАР|НАДЖИЯ", "222221111"),
+        }
+        for key, (names, levels) in cases.items():
+            image = frame(key)
+            self.assertTrue(self.menu.locate("list", image))
+            self.assertEqual(bool(self.menu.locate("sorted", image)), key == "sorted")
+            for i, name in enumerate(names.split("|")):
+                with self.subTest(key=key, i=i):
+                    self.assertEqual(self.menu.list_card_name(i, image), name)
+                    self.assertEqual(_grid_prestige(image, _card_pos(i, image)), int(levels[i]))
+
+    def test_pages_match_list_and_total(self):
+        for grid, index, name, page, expected in [
+                ("bull_results", 0, "БУЛЛ", "bull", 1161),
+                ("list_stable", 3, "БУЛЛ", "bull", 1161),
+                ("sorted", 1, "ЧАРЛИ", "charlie", 652),
+                ("descending", 4, "ПОКО", "poco", 2000)]:
+            self.win.grab.side_effect = [frame(grid), frame(page), frame(page)]
+            data = self.menu._inspect_card(index, name)
+            self.assertEqual((data["name"], total(data)), (name, expected))
+
+    def test_mismatch_in_prestige_rejects_card(self):
+        self.win.grab.side_effect = [frame("bull_results")] + [frame("bull")] * 4
+        with patch("bot.menu._grid_prestige", return_value=0):
+            self.assertIsNone(self.menu._inspect_card(0, "БУЛЛ"))
+        self.ctl.click.assert_called_once_with(340, 190)
+
+    def test_search_replay_no_real_controls(self):
+        current = ["lobby"]
+        frames = {k: frame(k) for k in ("lobby", "list_stable", "search_open", "bull_results", "bull")}
+        self.win.grab.side_effect = lambda: frames[current[0]]
+        def click(x, y):
+            current[0] = {(68, 337): "list_stable", (1060, 37): "search_open",
+                          (340, 190): "bull", (170, 658): "lobby"}[x, y]
+        self.ctl.click.side_effect = click
+        self.ctl.press.side_effect = lambda _: current.__setitem__(0, "bull_results")
+        self.menu.lobby_trophies = Mock(return_value=161)
+        result = self.menu.select_by_name("БУЛЛ")
+        self.assertEqual((result["name"], total(result)), ("БУЛЛ", 1161))
+        self.assertEqual(current[0], "lobby")
+        self.paste.assert_called_once_with("БУЛЛ")
+        self.ctl.press.assert_called_once_with("enter")
+        self.assertEqual(self.ctl.click.call_args_list, [call(68, 337), call(1060, 37),
+                                                        call(340, 190), call(170, 658)])
+
+    def test_trophy_blink_and_shifted_layouts(self):
+        base = frame("lobby")
+        self.assertEqual(_lobby_number(base), 2)
+        for i in range(6):
+            base[90:150, 530:690] = frame(f"cup{i}")
+            self.assertEqual(_lobby_number(base), 2)
+        for name, count in (("legunknown10", 362), ("legunknown330", 615)):
+            # В архивных снимках окно было затемнено всплывающей панелью.
+            base[90:150, 530:690] = cv2.convertScaleAbs(frame(name), alpha=2.5)
+            self.assertEqual(_lobby_number(base), count)
+
+
+if __name__ == "__main__":
+    unittest.main()
