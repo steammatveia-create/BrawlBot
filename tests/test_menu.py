@@ -169,6 +169,48 @@ class MenuChecks(unittest.TestCase):
                 self.assertEqual(self.ctl.drag.call_count, count)
                 self.ctl.click.assert_not_called()
 
+    def test_swipes_continue_after_gift_changes_rarity_and_stop_on_prize(self):
+        from bot.bot import Bot, Screen
+        bot = Bot.__new__(Bot)
+        bot.win, bot.ctl = self.win, self.ctl
+        bot.screens = [Screen(s, ROOT) for s in self.cfg["screens"]
+                       if s["name"] in ("holiday_gift", "daily_wins")]
+        gift, daily = bot.screens
+        bot.paused, bot.running, bot.last_click = False, True, {}
+        header = np.zeros((720, 1280, 3), np.uint8)
+        h, w = daily.template.img.shape[:2]
+        header[:h, :w] = daily.template.img
+        frames = []
+        for hue, angle, scale in [(107, 5, 1.09), (160, 10, 1.17), (0, 16, 1.27), (23, 22, 1.36)]:
+            # Меняем упаковку, оставляя золотую звезду на месте.
+            hsv = cv2.cvtColor(gift.template.img, cv2.COLOR_BGR2HSV)
+            wrap = (hsv[:, :, 0] >= 37) & (hsv[:, :, 0] < 91)
+            hsv[wrap, 0], hsv[wrap, 2] = hue, 210
+            matrix = cv2.getRotationMatrix2D((69, 83), angle, scale)
+            matrix[:, 2] += (480, 365)
+            box = cv2.warpAffine(cv2.cvtColor(hsv, cv2.COLOR_HSV2BGR), matrix, (1280, 720))
+            self.assertIs(bot._detect(box)[0], gift)
+            self.assertIs(bot._detect(header | box)[0], gift)
+            frames.append(header | box)
+        flash = header.copy()
+        flash[220:640, 380:850] = 255
+        self.assertIs(bot._detect(flash)[0], daily)
+        with patch("bot.bot.log"):
+            self.win.grab.side_effect = frames + [flash]
+            bot._swipe_reward(gift, (549, 448))
+            bot._swipe_reward(gift, (549, 448))
+        self.assertEqual(self.ctl.drag.call_count, len(frames))
+        self.ctl.click.assert_not_called()
+
+    def test_gift_requires_gold_at_the_face(self):
+        from bot.bot import Screen
+        gift = Screen(next(s for s in self.cfg["screens"] if s["name"] == "holiday_gift"), ROOT)
+        value = cv2.cvtColor(gift.template.img, cv2.COLOR_BGR2HSV)[:, :, 2]
+        frame = np.zeros((720, 1280, 3), np.uint8)
+        frame[368:538, 490:613] = cv2.cvtColor(value, cv2.COLOR_GRAY2BGR)
+        frame[270:350, 390:470] = (0, 165, 255)
+        self.assertIsNone(gift.template.find(frame))
+
     def test_console_number_name_and_target(self):
         from console import choose_brawlers, choose_target
         roster = Mock()

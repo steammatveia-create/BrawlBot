@@ -53,3 +53,49 @@ class Template:
             if score >= self.threshold:
                 return x0 + x + w // 2, y0 + y + h // 2
         return None
+
+
+class GiftTemplate(Template):
+    """Коробка меняет цвет и размер при повышении редкости, лицо на звезде остаётся."""
+
+    def __init__(self, path, threshold, region):
+        super().__init__(path, threshold, region, scales=(0.90, 1.10))
+        # Убираем края коробки из gift_badge.png. На разных уровнях
+        # меняется даже цвет кольца вокруг лица. Канал V сохраняет контраст
+        # глаз и улыбки независимо от оттенка упаковки.
+        value = cv2.cvtColor(self.img, cv2.COLOR_BGR2HSV)[:, :, 2]
+        self.faces = []
+        # При каждом повышении коробка увеличивается и поворачивается.
+        for angle, scales in ((5, (1.09, 1.0)), (10, (1.16, 1.21)), (16, (1.25, 1.32)), (22, (1.32, 1.4))):
+            rotation = cv2.getRotationMatrix2D((69, 83), angle, 1.0)
+            face = cv2.warpAffine(value, rotation, (123, 170), borderMode=cv2.BORDER_REPLICATE)[30:136, 22:116]
+            # Ищем на уменьшенной копии, эта проверка вызывается и во время боя.
+            self.faces.extend(cv2.resize(face, None, fx=k / 2, fy=k / 2, interpolation=cv2.INTER_AREA)
+                              for k in scales)
+
+    def find(self, frame):
+        self.score = 0.0
+        x0, y0, x1, y1 = self.region or (0, 0, frame.shape[1], frame.shape[0])
+        crop = frame[y0:y1, x0:x1]
+        if not crop.size:
+            return None
+        hsv = cv2.cvtColor(crop, cv2.COLOR_BGR2HSV)
+        gold = cv2.inRange(hsv, (6, 108, 148), (38, 255, 255))
+        if cv2.countNonZero(gold) < 3000:
+            return None
+        pos = super().find(frame)
+        if pos:
+            return pos
+        value = cv2.resize(hsv[:, :, 2], None, fx=0.5, fy=0.5, interpolation=cv2.INTER_AREA)
+        for face in self.faces:
+            h, w = face.shape
+            if h > value.shape[0] or w > value.shape[1]:
+                continue
+            match = cv2.matchTemplate(value, face, cv2.TM_CCOEFF_NORMED)
+            _, score, _, (x, y) = cv2.minMaxLoc(match)
+            # Проверяем золотой фон именно в точке совпадения, а не где-то в кадре.
+            badge = gold[2 * y:2 * (y + h), 2 * x:2 * (x + w)]
+            if score >= max(0.84, self.threshold) and cv2.countNonZero(badge) >= 0.4 * badge.size:
+                self.score = score
+                return x0 + 2 * x + w, y0 + 2 * y + h
+        return None

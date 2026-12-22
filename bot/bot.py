@@ -24,7 +24,7 @@ from .menu import Menu
 from .roster import Roster, catalog
 from .screen import GameWindow
 from .tasks import Tasks
-from .vision import Template, save_image
+from .vision import GiftTemplate, Template, save_image
 
 
 DETECT_EVERY = 0.5  # в бою проверять, какой сейчас экран, раз в столько секунд: проверка занимает около 0.1 с
@@ -97,8 +97,8 @@ class Screen:
         self.tap_unknown_after = cfg.get("tap_unknown_after", 0)  # сколько секунд после клика тапать незнакомые экраны
         self.hold_time = cfg.get("hold_time", 0)  # action: hold — сколько секунд удерживать
         self.wait_first = cfg.get("wait_first", 0)  # action: click — нажать, только если экран держится столько секунд
-        scales = (0.90, 1.10) if self.name == "holiday_gift" else ()
-        self.template = Template(root / cfg["template"], cfg.get("threshold", 0.8), cfg.get("region"), scales=scales)
+        template = GiftTemplate if self.name == "holiday_gift" else Template
+        self.template = template(root / cfg["template"], cfg.get("threshold", 0.8), cfg.get("region"))
 
 
 class Bot:
