@@ -46,6 +46,21 @@ class MenuChecks(unittest.TestCase):
             self.assertIsNone(self.menu.lobby_trophies())
             self.assertEqual(self.menu.lobby_trophies(), 2)
 
+    def test_piper_with_extra_letter_on_skin_page(self):
+        info = dict(name="ПАЙПЕР Д", prestige=1, trophies=338, **{"class": "marksman"})
+        with patch("bot.menu.read_card", return_value=info), patch("bot.menu.ocr.read_white") as read:
+            read.side_effect = [[Mock(text="ПАЙПЕР")], [Mock(text="ПАЙПЕР")]]
+            page = self.menu.card_info(self.win.grab())
+        self.assertEqual(self.menu._identity("ПДИПЕР", page["name"], "ПАЙПЕР"), "ПАЙПЕР")
+        self.assertEqual(total(page), 1338)
+
+    def test_one_good_read_does_not_confirm_wrong_card(self):
+        info = {"name": "ПАЙПЕР Д", "class": "marksman"}
+        with patch("bot.menu.read_card", return_value=info), patch("bot.menu.ocr.read_white") as read:
+            read.side_effect = [[Mock(text="ПАЙПЕР")], [Mock(text="БУЛЛ")], []]
+            page = self.menu.card_info(self.win.grab())
+        self.assertIsNone(self.menu._identity("ПДИПЕР", page["name"], "ПАЙПЕР"))
+
     def test_search_reads_both_names_from_log(self):
         self.assertEqual(self.menu._identity("ШЕИД", "ЪЩЕЙД", "ШЕЙД"), "ШЕЙД")
         for wanted, listed, title in [("ШЕЙД", "ШЕИД", "ЩЕЙД"), ("ПАЙПЕР", "ПДИПЕР", "ПАЙПЕР")]:

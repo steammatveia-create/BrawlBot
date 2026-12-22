@@ -12,7 +12,7 @@ import win32clipboard
 
 from . import ocr
 from .log import log
-from .roster import clean_name, read_card, total
+from .roster import CARD_NAME, clean_name, read_card, total
 from .vision import Template, load_image
 
 # Как называется вариант Столкновения в лобби под «ИГРАТЬ» (кнопки выбора — шаблоны showdown_*)
@@ -185,6 +185,18 @@ class Menu:
     def card_info(self, frame):
         """Страница бойца -> dict (имя, класс, прайм, кубки) или None."""
         info = read_card(frame)
+        if info and self._card_key(info["name"]) not in self.names:
+            # На светлом фоне за плашкой OCR иногда дописывает символ справа.
+            # Перечитываем только имя. Два независимых масштаба должны совпасть.
+            votes = Counter()
+            for scale in (1.5, 4, 3.5):
+                text = " ".join(line.text for line in ocr.read_white(frame, CARD_NAME, scale=scale))
+                key = ocr.normalize(text)
+                if key in self.names:
+                    votes[key] += 1
+                    if votes[key] >= 2:
+                        info["name"] = self.names[key]
+                        break
         if info and info["class"] == "unknown":
             # OCR иногда путает «ТАНК» с «ТДНК» — тогда проверяем слово шаблоном
             x1, y1, x2, y2 = self.cfg["class_region"]
@@ -250,7 +262,7 @@ class Menu:
         if not box:
             return ""
         votes = Counter()
-        for scale in (2, 3, 2.5, 4, 1.5):
+        for scale in (2, 3, 3.5, 2.5, 4, 1.5):
             name = clean_name(" ".join(l.text for l in ocr.read_white(frame, box, scale=scale)))
             known = self.names.get(ocr.normalize(name))
             if known:
