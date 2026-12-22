@@ -89,15 +89,16 @@ class Screen:
     def __init__(self, cfg, root):
         self.name = cfg["name"]
         self.action = cfg.get("action", "wait")
-        if self.name == "daily_wins" and self.action == "click":
-            self.action = "swipe"  # настройки от версии 1.0.1
+        if self.name == "daily_wins" and self.action == "swipe":
+            self.action = "click"  # исправляем старый config.yaml из 1.0.2
         self.cooldown = cfg.get("cooldown", 3)
         self.click_at = cfg.get("click_at")
         self.save_to = cfg.get("save_to")  # папка, куда сохранять снимок каждый раз, когда экран появился
         self.tap_unknown_after = cfg.get("tap_unknown_after", 0)  # сколько секунд после клика тапать незнакомые экраны
         self.hold_time = cfg.get("hold_time", 0)  # action: hold — сколько секунд удерживать
         self.wait_first = cfg.get("wait_first", 0)  # action: click — нажать, только если экран держится столько секунд
-        self.template = Template(root / cfg["template"], cfg.get("threshold", 0.8), cfg.get("region"))
+        scales = (0.90, 1.10) if self.name == "holiday_gift" else ()
+        self.template = Template(root / cfg["template"], cfg.get("threshold", 0.8), cfg.get("region"), scales=scales)
 
 
 class Bot:
@@ -116,7 +117,7 @@ class Bot:
         self.learned = Learned(root)
         self.combat.apply_learned(self.learned.colors)
         self.combat.locator.mode = cfg["game_mode"]
-        self.screens =[Screen(s, root) for s in cfg["screens"]]
+        self.screens = [Screen(s, root) for s in cfg["screens"]]
         if not any(s.action == "combat" for s in self.screens):
             log("ВНИМАНИЕ: в config.yaml нет экрана с action: combat, бот не узнает начало боя")
 

@@ -281,6 +281,16 @@ screens:
     action: click
     cooldown: 5
 
+  # Подарок со звездой на коробке может выпасть в разных разделах.
+  - name: holiday_gift
+    template: templates/gift_badge.png
+    region: [380, 260, 765, 650]
+    threshold: 0.72
+    action: swipe
+    click_at: [640, 430]
+    cooldown: 1.5
+    tap_unknown_after: 6
+
   # Кран с шарами (награда события): удерживать кнопку с часами справа внизу — кран опускается и
   # вытаскивает шар, потом «Коснись, чтобы открыть!» — его тапаем (tap_unknown_after).
   # Два шаблона: сама кнопка и надпись «ОПУСТИТЬ КРАН» (когда кнопку закрывает рука-подсказка)
@@ -308,7 +318,7 @@ screens:
     template: templates/daily_wins.png
     region: [0, 0, 460, 110]
     threshold: 0.8
-    action: swipe
+    action: click
     click_at: [640, 400]
     cooldown: 1.5
     tap_unknown_after: 6

@@ -64,21 +64,33 @@ class MenuChecks(unittest.TestCase):
                 self.assertIsNone(self.menu._identity(listed, "БУЛЛ", wanted))
                 self.assertIsNone(self.menu._identity(listed, "НЕЯСНО", wanted))
 
-    def test_daily_reward_stops_swiping_when_screen_changes(self):
+    def test_gift_swipes_independently_of_reward_source(self):
         from bot.bot import Bot, Screen
-        screen = Screen(next(s for s in self.cfg["screens"] if s["name"] == "daily_wins"), ROOT)
-        self.assertEqual(screen.action, "swipe")
         bot = Bot.__new__(Bot)
-        bot.win, bot.ctl, bot.screens = self.win, self.ctl, [screen]
+        bot.win, bot.ctl = self.win, self.ctl
+        bot.screens = [Screen(s, ROOT) for s in self.cfg["screens"]
+                       if s["name"] in ("daily_wins", "megaquest", "holiday_gift")]
+        screen = next(s for s in bot.screens if s.name == "holiday_gift")
+        self.assertEqual(screen.action, "swipe")
         bot.paused, bot.running, bot.last_click = False, True, {}
         blank = np.zeros((720, 1280, 3), np.uint8)
-        daily = blank.copy()
+        gift = blank.copy()
         h, w = screen.template.img.shape[:2]
-        daily[:h, :w] = screen.template.img
+        gift[368:368+h, 490:490+w] = screen.template.img
+        self.assertIs(bot._detect(gift)[0], screen)
+        for normal in bot.screens:
+            if normal is screen:
+                continue
+            x, y = normal.template.region[:2]
+            h, w = normal.template.img.shape[:2]
+            ordinary = blank.copy()
+            ordinary[y:y+h, x:x+w] = normal.template.img
+            self.assertEqual(bot._detect(ordinary)[0].action, "click")
+            self.assertIs(bot._detect(ordinary | gift)[0], screen)
         with patch("bot.bot.log"):
             for count in (1, 3):
                 self.ctl.reset_mock()
-                self.win.grab.side_effect = [daily] * count + [blank]
+                self.win.grab.side_effect = [gift] * count + [ordinary]
                 bot._swipe_reward(screen, (218, 55))
                 self.assertEqual(self.ctl.drag.call_count, count)
                 self.ctl.click.assert_not_called()
