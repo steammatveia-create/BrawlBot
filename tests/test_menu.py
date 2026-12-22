@@ -9,7 +9,7 @@ import numpy as np
 
 from bot.config import ROOT, load_config
 from bot.menu import Menu, _card_pos, _grid_prestige, _lobby_number, _same_name
-from bot.roster import Roster, card_trophies, catalog, total
+from bot.roster import CARD_INTRO, Roster, card_trophies, catalog, prestige_digit, total
 from bot.vision import load_image
 
 FRAMES = ROOT / "_build" / "menu_checks"
@@ -46,6 +46,65 @@ class MenuChecks(unittest.TestCase):
             self.assertIsNone(self.menu.lobby_trophies())
             self.assertEqual(self.menu.lobby_trophies(), 2)
 
+    def test_search_checks_all_catalog_names_and_positions(self):
+        names = list(self.menu.names.values())
+        with patch("bot.menu._card_pos", return_value=(340, 190)):
+            for i, wanted in enumerate(names):
+                with self.subTest(wanted=wanted):
+                    other = names[i - 1]
+                    pos = i % 9
+                    results = [other] * 9
+                    results[pos] = wanted
+                    self.menu.list_card_name = lambda index, frame: results[index]
+                    self.assertEqual(self.menu._search_result(None, wanted), (pos, wanted))
+                    self.assertEqual(self.menu._identity(wanted, wanted, wanted), wanted)
+                    self.assertIsNone(self.menu._identity(wanted, other, wanted))
+
+    def test_exact_card_wins_and_ambiguous_result_is_rejected(self):
+        with patch("bot.menu._card_pos", return_value=(340, 190)):
+            for choices, wanted, expected in [
+                    (["БОЛТ", "БО", "БОННИ"], "БО", (1, "БО")),
+                    (["ЛУМИ"], "ЛУ", None),
+                    (["ШЕИД", "ШЕЙД"], "ШЕЙД", (1, "ШЕЙД")),
+                    (["ШЕИД", "ЩЕЙД"], "ШЕЙД", None),
+                    (["БИТ"], "8-БИТ", (0, "БИТ"))]:
+                with self.subTest(choices=choices):
+                    self.menu.list_card_name = lambda i, f: choices[i] if i < len(choices) else ""
+                    self.assertEqual(self.menu._search_result(None, wanted), expected)
+        self.assertEqual(self.menu._identity("БИТ", "8-БИТ", "8-БИТ"), "8-БИТ")
+        self.assertIsNone(self.menu._identity("БИТ", "ПРИВИДЕНИЕ", "8-БИТ"))
+        self.assertEqual(self.menu._identity("ХЛАРРИ ИЛОРИ", "ЛАРРИ И ЛОРИ", "ЛАРРИ И ЛОРИ"), "ЛАРРИ И ЛОРИ")
+        self.assertIsNone(self.menu._identity("АКИТ", "КОСМО", "КИТ"))
+
+    def test_search_uses_distinctive_word_for_compound_names(self):
+        self.menu._open_brawlers = Mock(return_value=True)
+        self.menu.home = Mock()
+        self.menu._clear_search = Mock()
+        self.menu.locate = Mock(return_value=True)
+        self.menu._inspect_card = Mock(return_value=None)
+        with patch("bot.menu.paste") as paste:
+            for name, term in [("ЭЛЬ ПРИМО", "ПРИМО"), ("8-БИТ", "БИТ"), ("ЛАРРИ И ЛОРИ", "ЛАРРИ"),
+                               ("МИСТЕР П.", "МИСТЕР"), ("R-T", "R-T")]:
+                self.menu._search_result = Mock(return_value=(1, name))
+                self.menu.select_by_name(name)
+                paste.assert_called_with(term)
+                self.menu._inspect_card.assert_called_with(1, name, wanted=name)
+
+    def test_skin_description_matches_only_whole_words(self):
+        for intro, expected in [("Кит — звезда", "КИТ"), ("Болт всегда", "БОЛТ"), ("Лу — робот", "ЛУ")]:
+            with self.subTest(intro=intro):
+                info = {"name": "СКИН", "class": "support"}
+                def read(frame, region, scale):
+                    return [Mock(text=intro)] if region == CARD_INTRO else []
+                with patch("bot.menu.read_card", return_value=info), patch("bot.menu.ocr.read_white", side_effect=read):
+                    self.assertEqual(self.menu.card_info(None)["name"], expected)
+
+    def test_prestige_one_does_not_change_with_animation(self):
+        for height in (16, 17):
+            page = np.zeros((720, 1280, 3), np.uint8)
+            page[333:333+height, 55:63] = 255
+            self.assertEqual(prestige_digit(page), 1)
+
     def test_piper_with_extra_letter_on_skin_page(self):
         info = dict(name="ПАЙПЕР Д", prestige=1, trophies=338, **{"class": "marksman"})
         with patch("bot.menu.read_card", return_value=info), patch("bot.menu.ocr.read_white") as read:
@@ -71,7 +130,7 @@ class MenuChecks(unittest.TestCase):
                 self.menu._clear_search = Mock()
                 self.menu.wait_for = Mock(return_value=True)
                 self.menu.locate = Mock(return_value=(170, 658))
-                self.menu.list_card_name = Mock(return_value=listed)
+                self.menu.list_card_name = lambda index, frame: listed if index == 0 else ""
                 self.menu.card_info = Mock(return_value=dict(name=title, prestige=0, trophies=583))
                 self.menu.lobby_trophies = Mock(return_value=583)
                 result = self.menu.select_by_name(wanted)
@@ -117,6 +176,15 @@ class MenuChecks(unittest.TestCase):
         with patch("builtins.input", side_effect=["2", "1, пайпер", "0", "ошибка", "1 250"]), patch("builtins.print"):
             self.assertEqual(choose_brawlers(roster, self.cfg), ["ШЕЙД", "ПАЙПЕР"])
             self.assertEqual(choose_target(), 1250)
+
+    def test_empty_history_shows_numbered_catalog(self):
+        from console import choose_brawlers
+        roster = Mock()
+        roster.recognized.return_value = []
+        first = sorted(catalog(self.cfg).values())[0]
+        with patch("builtins.input", return_value="1,эльпримо, 8 бит"), patch("builtins.print") as output:
+            self.assertEqual(choose_brawlers(roster, self.cfg), list(dict.fromkeys([first, "ЭЛЬ ПРИМО", "8-БИТ"])))
+        self.assertTrue(any(f"1. {first}" in str(c) for c in output.call_args_list))
 
     def test_invites_only_click_confirmed_off(self):
         frame = np.zeros((720, 1280, 3), np.uint8)
@@ -174,10 +242,12 @@ class MenuChecks(unittest.TestCase):
             return [[Mock(text=text)] for text in readings]
         with patch("bot.roster.ocr.read_white", side_effect=lines("1/1000", "161/1000", "161/1000")):
             self.assertEqual(card_trophies(None), 161)
-        with patch("bot.roster.ocr.read_white", side_effect=lines("652/150", "652/150", "652/750")):
+        with patch("bot.roster.ocr.read_white", side_effect=lines("652/150", "652/150", "652/750", "", "", "")):
             self.assertIsNone(card_trophies(None))
         with patch("bot.roster.ocr.read_white", side_effect=lines("олооо", "0/1000", "0/1000")):
             self.assertEqual(card_trophies(None), 0)
+        with patch("bot.roster.ocr.read_white", side_effect=lines("злооо", "злооо", "", "3/1000", "3/1000")):
+            self.assertEqual(card_trophies(None), 3)
 
     def test_console_keeps_unknown_rows_on_disk(self):
         with tempfile.TemporaryDirectory() as path:

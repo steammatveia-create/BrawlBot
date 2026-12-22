@@ -10,6 +10,8 @@ import cv2
 from . import ocr
 
 CARD_NAME = (90, 130, 360, 200)  # на странице бойца
+CARD_TITLE = (107, 78, 450, 195)  # обе строки названия скина
+CARD_INTRO = (17, 352, 350, 410)  # начало описания под полосой кубков
 CARD_CLASS = (140, 195, 330, 228)
 CARD_TROPHIES = (110, 282, 285, 320)
 PRESTIGE_DIGIT = (36, 328, 86, 362)  # цифра прайма под значком (у прайма 0 её нет)
@@ -31,7 +33,8 @@ def plan_steps(cfg):
 
 
 def catalog(cfg):
-    return {ocr.normalize(n): n for n in (*cfg["combat"].get("ranges", {}), *cfg.get("brawlers", {}))}
+    return {ocr.normalize(n): " ".join(n.split())
+            for n in (*cfg["combat"].get("ranges", {}), *cfg.get("brawlers", {}))}
 
 
 def clean_name(text):
@@ -62,7 +65,7 @@ def prestige_digit(frame):
     if not blobs:
         return 0
     x, y, w, h, _ = max(blobs, key=lambda s: s[4])
-    if w / h < 0.5:
+    if w / h < 0.55:  # единица бывает и 8×16, и 8×17 на соседних кадрах
         return 1
     digit = white[y:y + h, x:x + w] > 0
     bottom = digit[int(h * 0.8):].mean()
@@ -72,9 +75,11 @@ def prestige_digit(frame):
 def card_trophies(frame):
     """Подтвердить дробь хотя бы на двух масштабах. Блик слева иногда добавляет цифру."""
     votes = Counter()
-    for scale in (2, 3, 1.5):
+    # Если OCR склеил дробь в слово («злооо»), убираем полутени и блики
+    # и читаем на других масштабах. Один и тот же масштаб не голосует дважды.
+    for scale, threshold in ((2, 190), (3, 190), (1.5, 190), (2.5, 230), (3.5, 230), (1, 230)):
         readings = set()
-        for line in ocr.read_white(frame, CARD_TROPHIES, scale=scale):
+        for line in ocr.read_white(frame, CARD_TROPHIES, scale=scale, min_value=threshold):
             for value, maximum in re.findall(r"(?<!\d)(\d{1,4})\s*/\s*(\d{1,4})(?!\d)", line.text):
                 if 0 <= int(value) <= int(maximum) <= 1000 and int(maximum) > 0:
                     readings.add((int(value), int(maximum)))
@@ -91,6 +96,8 @@ def read_card(frame):
     if frame is None:
         return None
     name = " ".join(l.text for l in ocr.read_white(frame, CARD_NAME, scale=2)).strip().upper()
+    if not name:
+        name = " ".join(l.text for l in ocr.read_white(frame, CARD_TITLE, scale=2)).strip().upper()
     trophies = card_trophies(frame)
     if not name or trophies is None:
         return None

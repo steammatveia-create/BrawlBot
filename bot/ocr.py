@@ -89,11 +89,11 @@ def _read(img, region, scale):
     return lines
 
 
-def read_white(img, region, scale=3.0):
+def read_white(img, region, scale=3.0, *, min_value=190):
     """Белый текст с обводкой на цветной плашке (имена, кубки): оставить только белое, чёрным по белому."""
     x0, y0, x1, y1 = region
     crop = img[y0:y1, x0:x1]
-    white = cv2.inRange(cv2.cvtColor(crop, cv2.COLOR_BGR2HSV), (0, 0, 190), (180, 70, 255))
+    white = cv2.inRange(cv2.cvtColor(crop, cv2.COLOR_BGR2HSV), (0, 0, min_value), (180, 70, 255))
     pad = cv2.copyMakeBorder(255 - white, 20, 20, 40, 40, cv2.BORDER_CONSTANT, value=255)
     lines = read(cv2.cvtColor(pad, cv2.COLOR_GRAY2BGR), scale=scale)
     for line in lines:  # координаты обратно в исходную картинку

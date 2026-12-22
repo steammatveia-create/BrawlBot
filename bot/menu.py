@@ -12,7 +12,7 @@ import win32clipboard
 
 from . import ocr
 from .log import log
-from .roster import CARD_NAME, clean_name, read_card, total
+from .roster import CARD_INTRO, CARD_NAME, CARD_TITLE, clean_name, read_card, total
 from .vision import Template, load_image
 
 # Как называется вариант Столкновения в лобби под «ИГРАТЬ» (кнопки выбора — шаблоны showdown_*)
@@ -189,14 +189,28 @@ class Menu:
             # На светлом фоне за плашкой OCR иногда дописывает символ справа.
             # Перечитываем только имя. Два независимых масштаба должны совпасть.
             votes = Counter()
-            for scale in (1.5, 4, 3.5):
-                text = " ".join(line.text for line in ocr.read_white(frame, CARD_NAME, scale=scale))
-                key = ocr.normalize(text)
-                if key in self.names:
+            for region, scale in ((CARD_NAME, 1.5), (CARD_NAME, 4), (CARD_NAME, 3.5),
+                                  (CARD_TITLE, 2), (CARD_TITLE, 3),
+                                  (CARD_INTRO, 2), (CARD_INTRO, 3)):
+                # Имя бывает в первой строке, а во второй только название скина.
+                lines = ocr.read_white(frame, region, scale=scale)
+                if region == CARD_INTRO:
+                    # Описание часто начинается с настоящего имени. Только
+                    # целые слова в начале, иначе «Болт» подтвердит «Бо».
+                    words = lines[0].text.split() if lines else []
+                    keys = {ocr.normalize(" ".join(words[:i])) for i in range(1, min(3, len(words)) + 1)}
+                else:
+                    keys = {ocr.normalize(line.text) for line in lines}
+                    keys.add(ocr.normalize(" ".join(line.text for line in lines)))
+                known = keys.intersection(self.names)
+                if len(known) == 1:
+                    key = known.pop()
                     votes[key] += 1
                     if votes[key] >= 2:
                         info["name"] = self.names[key]
                         break
+                if len(votes) > 1:
+                    break
         if info and info["class"] == "unknown":
             # OCR иногда путает «ТАНК» с «ТДНК» — тогда проверяем слово шаблоном
             x1, y1, x2, y2 = self.cfg["class_region"]
@@ -269,6 +283,17 @@ class Menu:
                 return known
             if name:
                 votes[name] += 1
+        # Windows иногда вообще не видит строку из двух букв. Сверяем
+        # три копии надписи и принимаем только полное совпадение с каталогом.
+        x1, y1, x2, y2 = box
+        if x2 - x1 <= 55:
+            repeated = cv2.hconcat([frame[y1:y2, x1:x2]] * 3)
+            region = (0, 0, repeated.shape[1], repeated.shape[0])
+            for scale in (3, 4):
+                text = ocr.normalize("".join(l.text for l in ocr.read_white(repeated, region, scale=scale)))
+                key = text[:len(text) // 3]
+                if key in self.names and text == key * 3:
+                    return self.names[key]
         if votes:
             name, count = votes.most_common(1)[0]
             if count >= 2:
@@ -330,9 +355,10 @@ class Menu:
             return key
         # ШЕИД / ЩЕЙД и ПДИПЕР. Не меняем ввод пользователя или текст других экранов.
         fold = str.maketrans("ЙЩД", "ИША")
-        # Значок перед именем на странице иногда читается как «Ъ» (ЪЩЕЙД).
-        folded = key.removeprefix("Ъ").translate(fold)
-        matches = [k for k in self.names if k.translate(fold) == folded]
+        # Слева от имени может попасть часть портрета или иконки.
+        folded = key.translate(fold)
+        matches = [k for k in self.names if k.translate(fold) == folded or
+                   (len(k) >= 3 and k.translate(fold) == folded[1:])]
         return matches[0] if len(matches) == 1 else key
 
     def _identity(self, listed, title, wanted=None):
@@ -342,6 +368,10 @@ class Menu:
             return None
         if wanted:
             expected = ocr.normalize(wanted)
+            # Вторая строка названия скина может содержать только часть имени.
+            if a == expected and b not in self.names and len(b) >= 4 and expected.endswith(b):
+                if sum(k.endswith(b) for k in self.names) == 1:
+                    return self.names.get(expected, clean_name(wanted))
             if a != ocr.normalize(listed) and b != expected:
                 return None  # исправленное имя списка требует подтверждения на странице
             if expected not in (a, b) or (a in self.names and a != expected):
@@ -350,7 +380,8 @@ class Menu:
                 return None
         if a in self.names:
             return self.names[a]
-        if b in self.names and _same_name(listed, title):
+        if b in self.names and (_same_name(listed, title) or
+                                (wanted and b == expected and _name_fragment(a, b))):
             return self.names[b]
         if a == b and 2 <= len(a) <= 16:
             return clean_name(listed)
@@ -361,8 +392,12 @@ class Menu:
         if not info:
             return None
         page = self.win.grab()
-        pos = self.locate("select", page)
         fresh = self.card_info(page)
+        if not fresh:
+            time.sleep(0.35)
+            page = self.win.grab()
+            fresh = self.card_info(page)
+        pos = self.locate("select", page)
         if not fresh or total(info) != total(fresh) or not self._identity(info["name"], fresh["name"]):
             log("Карточка изменилась перед выбором, проверю список заново")
             return None
@@ -467,6 +502,22 @@ class Menu:
         finally:
             self.home()
 
+    def _search_result(self, frame, name):
+        """Полное совпадение важнее первого результата и похожих имён."""
+        want = ocr.normalize(name)
+        candidates = []
+        for index in range(9):
+            if index and _card_pos(index, frame) is None:
+                continue
+            found = self.list_card_name(index, frame)
+            actual = self._card_key(found)
+            if want and ocr.normalize(found) == want:
+                return index, found
+            if actual and (actual == want or (actual not in self.names and
+                           (_same_name(found, name) or _name_fragment(actual, want)))):
+                candidates.append((index, found))
+        return candidates[0] if len(candidates) == 1 else None
+
     def select_by_name(self, name):
         """Найти бойца поиском по имени и выбрать его."""
         log(f"Выбираю бойца «{name}»")
@@ -475,33 +526,32 @@ class Menu:
         if not self._open_brawlers():
             self.home()
             return None
-        want = ocr.normalize(name)
-        found = ""
-        for _ in range(2):  # иногда вставка не доходит до поля — тогда ещё раз
+        # Поиск игры не всегда принимает пробелы, дефисы и длинные строки.
+        parts = re.findall(r"\w+", name)
+        word = max(parts, key=len, default=name)
+        query = word[:6] if len(word) >= 3 else name
+        for term in (query, name):
             self._clear_search()
             if not self.locate("list", self.win.grab()):
                 break
             self.ctl.click(*self.cfg["search_button"])
             time.sleep(1.5)
             self.ctl._check_gate()
-            paste(name)
+            paste(term)
             time.sleep(1.2)
             self.ctl.press("enter")  # в разных раскладках галочка находится в разных местах
             time.sleep(1.5)
             frame = self.win.grab()
             if not self.locate("list", frame) or not self.locate("search_clear", frame):
                 continue
-            found = self.list_card_name(0, frame)
-            if not found and _card_pos(0, frame) is None:
-                break
-            actual = self._card_key(found)
-            if want in self.names and actual in self.names and actual != want:
-                continue
-            if actual == want or _same_name(found, name):
-                result = self._confirm_card(self._inspect_card(0, found, wanted=name))
+            match = self._search_result(frame, name)
+            if match:
+                index, found = match
+                log(f"Поиск «{term}»: карточка {index + 1}, прочитано «{found}»")
+                result = self._confirm_card(self._inspect_card(index, found, wanted=name))
                 self.home()
                 return result
-        log(f"Поиском «{name}» нашёлся «{found or 'никто'}» — пропускаю")
+        log(f"Не удалось подтвердить «{name}» среди результатов поиска")
         self._clear_search()
         self.home()
         return None
@@ -729,7 +779,10 @@ def _name_box(frame, pos):
     left = right - 196
     mask = _white(frame[baseline - 14:baseline + 14, left:right])
     stats = cv2.connectedComponentsWithStats(mask)[2][1:]
-    parts = sorted((int(x), int(x + w)) for x, _, w, h, _ in stats if 10 <= h <= 20 and 3 <= w <= 37)
+    # Дефис в «8-БИТ» и «R-T» ниже букв, но соединяет обе части имени.
+    parts = sorted((int(x), int(x + w)) for x, y, w, h, _ in stats
+                   if (10 <= h <= 20 and 3 <= w <= 37) or
+                   (2 <= h <= 5 and 6 <= w <= 13 and 11 <= y + h / 2 <= 17))
     start = right - left
     for a, b in reversed(parts):
         if start - b > 14:
@@ -807,6 +860,12 @@ def _lobby_number(frame):
 def _white(img):
     """Маска белого текста: надписи на карточке бойца стоят на плашках разного цвета."""
     return cv2.inRange(cv2.cvtColor(img, cv2.COLOR_BGR2HSV), (0, 0, 200), (180, 70, 255))
+
+
+def _name_fragment(found, want):
+    # У имени с дефисом или пробелом OCR может захватить только последнее слово.
+    # Это допускает просмотр карточки, но для выбора нужно полное имя на странице.
+    return 3 <= len(found) < len(want) and want.endswith(found)
 
 
 def _same_name(found, want):

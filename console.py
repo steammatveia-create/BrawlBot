@@ -10,10 +10,11 @@ import traceback
 from pathlib import Path
 
 from bot.account import account_name, current_dir
+from bot.ocr import normalize
 from bot.bot import Bot
 from bot.config import ROOT, load_config
 from bot.log import log
-from bot.roster import Roster, Stats, plan_steps, total
+from bot.roster import Roster, Stats, catalog, plan_steps, total
 
 MODES = {"solo": "Одиночное", "duo": "Парное", "trio": "Тройное"}
 
@@ -83,10 +84,18 @@ def stats(roster, cfg, interactive=True):
 def choose_brawlers(roster, cfg):
     """Выбрать бойцов для прокачки: номера из статистики или имена через запятую."""
     brawlers = roster.recognized(cfg)
+    known = catalog(cfg)
+    numbered = [b["name"] for b in brawlers]
     if brawlers:
         print("\nБойцы (по возрастанию кубков):")
         for i, b in enumerate(brawlers, 1):
             print(f"  {i:>3}. {b['name']:<16} {total(b):>5}", end="\n" if i % 3 == 0 else "")
+        print()
+    else:
+        print("\nИстория пуста. Показываю каталог. Доступность и кубки проверю в игре.")
+        numbered = sorted(known.values())
+        for i, name in enumerate(numbered, 1):
+            print(f"  {i:>3}. {name:<16}", end="\n" if i % 3 == 0 else "")
         print()
     while True:
         raw = ask("Кого качать? Номера или имена через запятую (например 1,5,КОСМО). Enter — назад: ")
@@ -94,12 +103,12 @@ def choose_brawlers(roster, cfg):
         for part in raw.split(","):
             part = part.strip()
             if part.isdecimal():
-                if len(part) > 6 or not 1 <= int(part) <= len(brawlers):
+                if len(part) > 6 or not 1 <= int(part) <= len(numbered):
                     print("Такого номера нет. Можно ввести имя бойца, даже если его нет в истории.")
                     break
-                names.append(brawlers[int(part) - 1]["name"])
+                names.append(numbered[int(part) - 1])
             elif part:
-                names.append(part.upper())
+                names.append(known.get(normalize(part), part.upper()))
         else:
             return list(dict.fromkeys(names))
 
