@@ -170,16 +170,30 @@ class ProgressTests(unittest.TestCase):
         self.assertEqual(list(self.roster.brawlers), ["БУЛЛ"])
         self.assertFalse(self.tasks.push_done)
 
-    def test_empty_push_advances_to_plan_without_retrying_missing(self):
+    def test_empty_push_stops_instead_of_farming_another_brawler(self):
         self.tasks.task = "push"
         self.cfg["push"].update(brawlers=["БЕРРИ"], then="trophies")
         self.menu.select_by_name.return_value = None
         self.sorted_screen({"ЧАРЛИ": brawler("ЧАРЛИ", 652)})
-        self.assertEqual(self.tasks.prepare(), "play")
-        self.assertEqual(self.tasks.task, "trophies")
-        self.assertEqual(self.tasks.cur["name"], "ЧАРЛИ")
+        self.assertEqual(self.tasks.prepare(), "stop")
+        self.assertEqual(self.tasks.task, "push")
+        self.assertIsNone(self.tasks.cur)
+        self.menu.select_least_trophies.assert_not_called()
         self.menu.select_by_name.assert_called_once_with("БЕРРИ")
         self.assertNotIn("БЕРРИ", self.tasks.push_done)
+
+    def test_selected_target_is_used_instead_of_plan(self):
+        self.tasks.task = "push"
+        self.cfg["push"].update(brawlers=["ПАЙПЕР"], target=875, then="stop")
+        self.menu.select_by_name.return_value = brawler("ПАЙПЕР", 870)
+        self.assertEqual(self.tasks.prepare(), "play")
+        self.assertEqual(self.tasks.goal, 875)
+        self.tasks.on_match_start()
+        self.assertTrue(self.tasks.wants_lobby())
+        self.menu.lobby_trophies.return_value = 876
+        self.assertEqual(self.tasks.prepare(), "stop")
+        self.menu.select_least_trophies.assert_not_called()
+        self.assertIn("ПАЙПЕР", self.tasks.push_done)
 
     def test_explicit_stop_does_not_farm_an_unrequested_brawler(self):
         self.tasks.task = "push"

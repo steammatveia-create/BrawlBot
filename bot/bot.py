@@ -89,6 +89,8 @@ class Screen:
     def __init__(self, cfg, root):
         self.name = cfg["name"]
         self.action = cfg.get("action", "wait")
+        if self.name == "daily_wins" and self.action == "click":
+            self.action = "swipe"  # настройки от версии 1.0.1
         self.cooldown = cfg.get("cooldown", 3)
         self.click_at = cfg.get("click_at")
         self.save_to = cfg.get("save_to")  # папка, куда сохранять снимок каждый раз, когда экран появился
@@ -358,12 +360,7 @@ class Bot:
             self.last_click[name] = now
             self.tap_unknown_until = time.monotonic() + screen.tap_unknown_after
         elif screen and screen.action == "swipe" and now - self.last_click.get(name, 0) > screen.cooldown:
-            log(f"{name}: провожу по экрану несколько раз")
-            x, y = screen.click_at or pos
-            for _ in range(3):
-                self.ctl.drag(x, y + 80, x, y - 100, steps=14)
-            self.last_click[name] = now
-            self.tap_unknown_until = now + screen.tap_unknown_after
+            self._swipe_reward(screen, pos)
         elif screen and screen.action == "click" and now - self.last_click.get(name, 0) > screen.cooldown \
                 and now - self.shown[1] >= screen.wait_first:
             if name == "relogin":
@@ -409,6 +406,21 @@ class Bot:
         elif not screen:
             self._leave_unknown(frame, now)
         time.sleep(0.3)
+
+    def _swipe_reward(self, screen, pos):
+        x, y = screen.click_at or pos
+        for i in range(3):
+            self._gate()
+            if not self.win.is_foreground():
+                break
+            fresh = self.win.grab()
+            if fresh is None or self._detect(fresh)[0] is not screen:
+                break
+            log(f"{screen.name}: свайп {i + 1}")
+            self.ctl.drag(x, y + 110, x, y - 110, steps=12)
+            self.last_click[screen.name] = time.monotonic()
+            self.tap_unknown_until = self.last_click[screen.name] + screen.tap_unknown_after
+            time.sleep(0.25)
 
     def _close_popup(self, x, y):
         """Окна поверх любого экрана: приглашение в команду — отклонить, cookies — принять все.

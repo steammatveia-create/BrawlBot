@@ -218,7 +218,7 @@ class Menu:
         if not target or not self.locate("list", frame):
             return None
         actual = self.list_card_name(index, frame)
-        if not actual or ocr.normalize(actual) != ocr.normalize(name):
+        if not actual or self._card_key(actual) != self._card_key(name):
             log(f"Карточки сместились, ждал «{name}», вижу «{actual}»")
             return None
         badge = _grid_prestige(frame, target)
@@ -232,7 +232,7 @@ class Menu:
             if not pos and not _already_selected(page):
                 label = " ".join(line.text for line in ocr.read_white(page, (0, 545, 550, 718), scale=2))
                 if "РАЗБЛОКИР" in ocr.normalize(label):
-                    self.locked.add(ocr.normalize(name))
+                    self.locked.add(ocr.normalize(wanted or name))
                 log(f"«{name}» недоступен или нет кнопки выбора, пропускаю")
                 return None
             info = self.card_info(page)
@@ -247,13 +247,27 @@ class Menu:
         log(f"Не удалось подтвердить прайм и кубки «{name}», пропускаю")
         return None
 
+    def _card_key(self, text):
+        """Исправлять только однозначные ошибки чтения букв на карточках."""
+        key = ocr.normalize(text)
+        if key in self.names or len(key) < 4:
+            return key
+        # ШЕИД / ЩЕЙД и ПДИПЕР. Не меняем ввод пользователя или текст других экранов.
+        fold = str.maketrans("ЙЩД", "ИША")
+        # Значок перед именем на странице иногда читается как «Ъ» (ЪЩЕЙД).
+        folded = key.removeprefix("Ъ").translate(fold)
+        matches = [k for k in self.names if k.translate(fold) == folded]
+        return matches[0] if len(matches) == 1 else key
+
     def _identity(self, listed, title, wanted=None):
         """На странице вместо имени может быть скин. Разные известные имена всегда означают ошибку."""
-        a, b = ocr.normalize(listed), ocr.normalize(title)
+        a, b = self._card_key(listed), self._card_key(title)
         if not a or not b or (a in self.names and b in self.names and a != b):
             return None
         if wanted:
             expected = ocr.normalize(wanted)
+            if a != ocr.normalize(listed) and b != expected:
+                return None  # исправленное имя списка требует подтверждения на странице
             if expected not in (a, b) or (a in self.names and a != expected):
                 return None
             if b in self.names and b != expected:
@@ -404,10 +418,10 @@ class Menu:
             found = self.list_card_name(0, frame)
             if not found and _card_pos(0, frame) is None:
                 break
-            actual = ocr.normalize(found)
+            actual = self._card_key(found)
             if want in self.names and actual in self.names and actual != want:
                 continue
-            if _same_name(found, name):
+            if actual == want or _same_name(found, name):
                 result = self._confirm_card(self._inspect_card(0, found, wanted=name))
                 self.home()
                 return result

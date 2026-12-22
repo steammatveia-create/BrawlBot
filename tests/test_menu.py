@@ -46,6 +46,51 @@ class MenuChecks(unittest.TestCase):
             self.assertIsNone(self.menu.lobby_trophies())
             self.assertEqual(self.menu.lobby_trophies(), 2)
 
+    def test_search_reads_both_names_from_log(self):
+        self.assertEqual(self.menu._identity("ШЕИД", "ЪЩЕЙД", "ШЕЙД"), "ШЕЙД")
+        for wanted, listed, title in [("ШЕЙД", "ШЕИД", "ЩЕЙД"), ("ПАЙПЕР", "ПДИПЕР", "ПАЙПЕР")]:
+            with self.subTest(wanted=wanted), patch("bot.menu._card_pos", return_value=(340, 190)), \
+                    patch("bot.menu._grid_prestige", return_value=0):
+                self.menu._open_brawlers = Mock(return_value=True)
+                self.menu.home = Mock(return_value=True)
+                self.menu._clear_search = Mock()
+                self.menu.wait_for = Mock(return_value=True)
+                self.menu.locate = Mock(return_value=(170, 658))
+                self.menu.list_card_name = Mock(return_value=listed)
+                self.menu.card_info = Mock(return_value=dict(name=title, prestige=0, trophies=583))
+                self.menu.lobby_trophies = Mock(return_value=583)
+                result = self.menu.select_by_name(wanted)
+                self.assertEqual((result["name"], total(result)), (wanted, 583))
+                self.assertIsNone(self.menu._identity(listed, "БУЛЛ", wanted))
+                self.assertIsNone(self.menu._identity(listed, "НЕЯСНО", wanted))
+
+    def test_daily_reward_stops_swiping_when_screen_changes(self):
+        from bot.bot import Bot, Screen
+        screen = Screen(next(s for s in self.cfg["screens"] if s["name"] == "daily_wins"), ROOT)
+        self.assertEqual(screen.action, "swipe")
+        bot = Bot.__new__(Bot)
+        bot.win, bot.ctl, bot.screens = self.win, self.ctl, [screen]
+        bot.paused, bot.running, bot.last_click = False, True, {}
+        blank = np.zeros((720, 1280, 3), np.uint8)
+        daily = blank.copy()
+        h, w = screen.template.img.shape[:2]
+        daily[:h, :w] = screen.template.img
+        with patch("bot.bot.log"):
+            for count in (1, 3):
+                self.ctl.reset_mock()
+                self.win.grab.side_effect = [daily] * count + [blank]
+                bot._swipe_reward(screen, (218, 55))
+                self.assertEqual(self.ctl.drag.call_count, count)
+                self.ctl.click.assert_not_called()
+
+    def test_console_number_name_and_target(self):
+        from console import choose_brawlers, choose_target
+        roster = Mock()
+        roster.recognized.return_value = [dict(name="ШЕЙД", prestige=0, trophies=250)]
+        with patch("builtins.input", side_effect=["2", "1, пайпер", "0", "ошибка", "1 250"]), patch("builtins.print"):
+            self.assertEqual(choose_brawlers(roster, self.cfg), ["ШЕЙД", "ПАЙПЕР"])
+            self.assertEqual(choose_target(), 1250)
+
     def test_disagreeing_trophy_reads(self):
         def lines(*readings):
             return [[Mock(text=text)] for text in readings]

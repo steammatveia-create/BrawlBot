@@ -393,6 +393,7 @@ class Tasks:
 
     def _select_push(self):
         push = self.cfg["push"]
+        log(f"Выбранные бойцы — {', '.join(push['brawlers'])}. Цель каждого — {push['target']} кубков с учётом прайма")
         unreadable = False
         for name in push["brawlers"]:
             key = ocr.normalize(name)
@@ -415,6 +416,10 @@ class Tasks:
             return True
         if unreadable:
             return True  # вернуться в лобби и повторить чтение, не играть вслепую
+        if not self.push_done:
+            log("Ни один выбранный боец не подтверждён. Останавливаюсь без запуска общего плана")
+            self.stop = True
+            return True
         log(f"Список исчерпан. Достигли цели {len(self.push_done)}, недоступны {len(self.unavailable)}. Дальше {push['then']}")
         if push["then"] == "stop":
             self.stop = True

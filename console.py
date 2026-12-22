@@ -88,15 +88,29 @@ def choose_brawlers(roster, cfg):
         for i, b in enumerate(brawlers, 1):
             print(f"  {i:>3}. {b['name']:<16} {total(b):>5}", end="\n" if i % 3 == 0 else "")
         print()
-    raw = ask("Кого качать? Номера или имена через запятую (например: 1,5,КОСМО): ")
-    names = []
-    for part in raw.split(","):
-        part = part.strip()
-        if part.isdigit() and 1 <= int(part) <= len(brawlers):
-            names.append(brawlers[int(part) - 1]["name"])
-        elif part:
-            names.append(part.upper())
-    return names
+    while True:
+        raw = ask("Кого качать? Номера или имена через запятую (например 1,5,КОСМО). Enter — назад: ")
+        names = []
+        for part in raw.split(","):
+            part = part.strip()
+            if part.isdecimal():
+                if len(part) > 6 or not 1 <= int(part) <= len(brawlers):
+                    print("Такого номера нет. Можно ввести имя бойца, даже если его нет в истории.")
+                    break
+                names.append(brawlers[int(part) - 1]["name"])
+            elif part:
+                names.append(part.upper())
+        else:
+            return list(dict.fromkeys(names))
+
+
+def choose_target():
+    while True:
+        raw = ask("До скольких кубков с учётом прайма? (1000 — прайм 1, 2000 — прайм 2) [1000]: ", "1000")
+        digits = "".join(raw.split())
+        if digits.isdecimal() and len(digits) <= 9 and int(digits) > 0:
+            return int(digits)
+        print("Введи целое число больше нуля, например 850.")
 
 
 def choose_gain():
@@ -271,11 +285,11 @@ def main():
             names = choose_brawlers(roster, cfg)
             if not names:
                 continue
-            target = ask("До скольких кубков с учётом прайма? (1000 — прайм 1, 2000 — прайм 2) [1000]: ", "1000")
-            then = ask("Когда все готовы: 1 — качать по плану, 2 — квесты, 3 — остановиться [1]: ", "1")
+            target = choose_target()
+            then = ask("Когда все готовы: 1 — качать по плану, 2 — квесты, 3 — остановиться [3]: ", "3")
             run_bot(cfg, settings, "push", push={
-                "brawlers": names, "target": int(target) if target.isdigit() else 1000,
-                "then": {"2": "quests", "3": "stop"}.get(then, "trophies")})
+                "brawlers": names, "target": target,
+                "then": {"1": "trophies", "2": "quests"}.get(then, "stop")})
         elif choice == "4":
             stats(roster, cfg)
         elif choice == "5":
