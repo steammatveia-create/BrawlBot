@@ -23,7 +23,7 @@ class GameWindow:
         self.render_child = render_child
         self.top = self.child = None
         self.rect = None  # (left, top, width, height) области игры на экране
-        self._sct = mss.MSS()
+        self._sct = None  # в фоновом режиме захват рабочего стола не нужен
 
     def find(self):
         """Окно BlueStacks: сначала по точному заголовку, потом любое окно, где в заголовке есть «BlueStacks»
@@ -61,6 +61,8 @@ class GameWindow:
         if r - l < 100 or b - t < 100:
             return None
         self.rect = (l, t, r - l, b - t)
+        if self._sct is None:
+            self._sct = mss.MSS()
         shot = self._sct.grab({"left": l, "top": t, "width": r - l, "height": b - t})
         img = cv2.cvtColor(np.asarray(shot), cv2.COLOR_BGRA2BGR)
         return cv2.resize(img, (BASE_W, BASE_H), interpolation=cv2.INTER_AREA)

@@ -12,6 +12,7 @@ import pydirectinput
 import win32api
 
 from . import ocr
+from .background import AndroidWindow, BackgroundError
 from .bluestacks import read_keys
 from .combat import Combat
 from .controls import BotStopped, Controls
@@ -24,6 +25,7 @@ from .menu import Menu
 from .roster import Roster, catalog
 from .screen import GameWindow
 from .tasks import Tasks
+from .touch import TouchControls
 from .vision import GiftTemplate, Template, save_image
 
 
@@ -117,14 +119,19 @@ class Screen:
 
 class Bot:
     def __init__(self, cfg, root, dry=False):
+        self.background = cfg.get("background", False)
+        if self.background:
+            # Не запускать и не закрывать окна Windows, пока пользователь работает.
+            cfg = dict(cfg, refocus=False, launch=dict(cfg["launch"], auto=False, restart_every_hours=0))
         self.cfg = cfg
         self.root = root
         self.dry = dry
-        self.win = GameWindow(cfg["window"]["title"], cfg["window"]["render_child"])
+        window, controls = (AndroidWindow, TouchControls) if self.background else (GameWindow, Controls)
+        self.win = window(cfg["window"]["title"], cfg["window"]["render_child"])
         keys = dict(cfg["keys"])
-        if cfg.get("read_bluestacks_keys", True):
+        if not self.background and cfg.get("read_bluestacks_keys", True):
             keys.update(read_keys())  # раскладка этого компьютера важнее config.yaml
-        self.ctl = Controls(self.win, keys)
+        self.ctl = controls(self.win, keys)
         self.ctl.before_click = self._close_popup
         self.ctl.gate = self._gate
         self.combat =Combat(cfg["combat"], self.ctl, root, cfg["classes"], cfg["brawlers"])
@@ -219,6 +226,8 @@ class Bot:
         self.disk_checked = now
         free = self.launcher.disk_free_gb()
         if free < self.cfg["memory"]["min_disk_gb"]:
+            if self.background:
+                raise BackgroundError("Освободи место на диске с BlueStacks.")
             log(f"На диске с BlueStacks осталось {free:.1f} ГБ — закрываю BlueStacks и останавливаюсь. Освободи диск")
             self.ctl.release_all()
             self.launcher.close()
@@ -238,6 +247,8 @@ class Bot:
         hours = self.cfg["launch"]["restart_every_hours"]
         reason = None
         if own > m["max_bot_gb"]:
+            if self.background:
+                raise BackgroundError(f"Бот занял {own:.1f} ГБ памяти. Перезапусти пульт.")
             log(f"Бот занял {own:.1f} ГБ памяти — перезапускаю его. Больше всего заняли: {top_processes()}")
             self.restart_self = True
             self.running = False
@@ -248,6 +259,8 @@ class Bot:
         elif not self.in_combat and not self.waiting_login and hours and now - self.bluestacks_since > hours * 3600:
             reason = f"BlueStacks работает уже {hours} ч"
         if reason:
+            if self.background:
+                raise BackgroundError(reason)
             log(f"{reason}. Больше всего заняли: {top_processes()}")
             self.ctl.release_all()
             self.in_combat = False
@@ -258,14 +271,17 @@ class Bot:
         threading.Thread(target=self._watch_keys, daemon=True).start()
         ctypes.windll.kernel32.SetThreadExecutionState(AWAKE_RUN)
         try:
-            if self.cfg["launch"]["auto"] and not self.dry:
+            if self.background:
+                self.win.start(self.launcher)
+                log("Фоновый режим подключён. Можно пользоваться компьютером.")
+            elif self.cfg["launch"]["auto"] and not self.dry:
                 if not self.launcher.ensure_window(should_stop=self._should_stop):
                     if not self.running:
                         return
                     raise RuntimeError("Не получилось запустить BlueStacks")
             else:
                 self.win.find()
-            if not self.dry:
+            if not self.dry and not self.background:
                 self.win.activate()
             hk = self.cfg["hotkeys"]
             mode = " в режиме проверки (ничего не нажимаю)" if self.dry else ""
@@ -279,6 +295,9 @@ class Bot:
                     self.ctl.release_all()
                     self.tap_unknown_until = 0
                     time.sleep(0.3)
+        except BackgroundError as exc:
+            log(f"Фоновый режим остановлен. {exc}")
+            self.running = False
         except BotStopped:  # остановили посреди действия в меню
             pass
         except pydirectinput.FailSafeException:  # мышь увели в левый верхний угол экрана
@@ -287,6 +306,9 @@ class Bot:
         finally:
             ctypes.windll.kernel32.SetThreadExecutionState(AWAKE_END)
             self.ctl.release_all()
+            if self.background:
+                self.running = False
+                self.win.close()
             log(f"Бот остановлен. Матчей сыграно: {self.matches}")
 
     def tick(self):
@@ -294,6 +316,8 @@ class Bot:
             return
         try:
             self.win.grab_check()
+        except BackgroundError:
+            raise
         except RuntimeError:  # BlueStacks закрылся
             self.ctl.release_all()
             log("Окно BlueStacks пропало")

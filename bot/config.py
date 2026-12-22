@@ -1,3 +1,4 @@
+import json
 import sys
 from pathlib import Path
 
@@ -8,4 +9,19 @@ ROOT = Path(sys.executable).resolve().parent if getattr(sys, "frozen", False) el
 
 
 def load_config(path=ROOT / "config.yaml"):
-    return yaml.safe_load(Path(path).read_text(encoding="utf-8"))
+    path = Path(path)
+    cfg = yaml.safe_load(path.read_text(encoding="utf-8"))
+    flag = path.with_name("background.json")
+    if flag.exists():
+        value = json.loads(flag.read_text(encoding="utf-8"))
+        if not isinstance(value, bool):
+            raise ValueError("В background.json должно быть true или false")
+        cfg["background"] = value
+    return cfg
+
+
+def set_background(enabled, folder=ROOT):
+    flag = folder / "background.json"
+    temp = flag.with_suffix(".tmp")
+    temp.write_text(json.dumps(bool(enabled)), encoding="utf-8")
+    temp.replace(flag)

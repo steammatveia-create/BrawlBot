@@ -537,7 +537,10 @@ class Menu:
             self.ctl.click(*self.cfg["search_button"])
             time.sleep(1.5)
             self.ctl._check_gate()
-            paste(term)
+            if getattr(self.ctl, "background", False) is True:
+                self.ctl.type_text(term)
+            else:
+                paste(term)
             time.sleep(1.2)
             self.ctl.press("enter")  # в разных раскладках галочка находится в разных местах
             time.sleep(1.5)

@@ -12,7 +12,7 @@ from pathlib import Path
 from bot.account import account_name, current_dir
 from bot.ocr import normalize
 from bot.bot import Bot
-from bot.config import ROOT, load_config
+from bot.config import ROOT, load_config, set_background
 from bot.log import log
 from bot.roster import Roster, Stats, catalog, plan_steps, total
 
@@ -145,7 +145,10 @@ def run_bot(cfg, settings, task, **extra):
     for key, value in extra.items():
         cfg[key].update(value)
     clear()
-    print("Бот запускается. Кликни по окну BlueStacks, если оно не на переднем плане.")
+    if cfg.get("background"):
+        print("Подключаюсь к игре в фоне. Оставь Brawl Stars открытой внутри BlueStacks.")
+    else:
+        print("Бот запускается. Кликни по окну BlueStacks, если оно не на переднем плане.")
     print("F8 — пауза, F9 или F10 — остановить, на нажатие бот отвечает сигналом. Если клавиши не помогают — запусти «СТОП.bat» в этой папке.\n")
     time.sleep(1)
     end = time.monotonic() + settings["minutes"] * 60 if settings["minutes"] else None
@@ -227,6 +230,27 @@ def clean_old_temp():
 
 
 def main():
+    if "--check-background" in sys.argv:
+        import win32gui
+        from bot.background import AndroidWindow, BackgroundError
+        from bot.launcher import Launcher
+        cfg = load_config()
+        win = AndroidWindow(cfg["window"]["title"], cfg["window"]["render_child"])
+        try:
+            win.start(Launcher(cfg["launch"], win))
+            first = win.grab()
+            deadline = time.monotonic() + 2
+            while win.grab() is first:
+                if time.monotonic() >= deadline:
+                    raise BackgroundError("Нет новых кадров.")
+                time.sleep(0.05)
+            state = "свёрнуто" if win32gui.IsIconic(win.top) else "открыто"
+            print(f"Фоновое подключение работает. Кадры обновляются. Окно BlueStacks {state}.")
+        except BackgroundError as exc:
+            raise SystemExit(str(exc)) from exc
+        finally:
+            win.close()
+        return
     if "--check-plan" in sys.argv:
         print("Проверка сохранённой истории. Перед боем бот заново проверит карточки в игре.")
         stats(Roster(current_dir(ROOT) / "roster.json"), load_config(), interactive=False)
@@ -284,6 +308,8 @@ def main():
         print("  7. Обучение: показать боту на снимках, где что")
         print("  8. Поднять заданное число кубков и остановиться")
         print("  9. Проверить зрение на размеченных кадрах без запуска игры")
+        state = "включён" if cfg.get("background") else "выключен"
+        print(f" 10. Фоновый режим ({state}) — переключить")
         print("  0. Выход")
         choice = ask("\nВыбор: ", "0")  # ввод закрыт (запуск из скрипта) — выйти, а не крутить меню
         if choice == "1":
@@ -317,6 +343,13 @@ def main():
             from bot.teach_learn import check_sight
             check_sight(ROOT, cfg)
             ask("\nEnter — назад")
+        elif choice == "10":
+            enabled = not cfg.get("background", False)
+            set_background(enabled)
+            if enabled:
+                print("В BlueStacks включи Настройки → Дополнительно → Android Debug Bridge (ADB).")
+                print("Запусти Brawl Stars. Окно BlueStacks можно закрыть другими окнами.")
+                ask("Enter — в меню")
         elif choice == "0":
             return
 
