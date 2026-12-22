@@ -28,6 +28,7 @@ from .vision import GiftTemplate, Template, save_image
 
 
 DETECT_EVERY = 0.5  # в бою проверять, какой сейчас экран, раз в столько секунд: проверка занимает около 0.1 с
+RELOAD_GRACE = 3.0  # после нажатия «Перезагрузить» на экране ещё виден старый кадр боя
 POPUP_CLOSING = 1.0  # сколько секунд закрывается окно поверх экрана
 SAME_SCREEN = 6.0    # средняя разница маленьких снимков меньше этого — тот же экран
 UNKNOWN_SHOWN = 300  # больше снимков незнакомых экранов в окно обучения не класть
@@ -54,19 +55,32 @@ class ConnectionLost(Exception):
     """Прервать текущую последовательность действий и заново определить экран."""
 
 
-def reconnect_button(frame):
-    """Системный диалог Android меняет масштаб текста вместе с окном эмулятора."""
-    # Быстро исключаем кадры без тёмно-серой панели, особенно во время боя.
+RECONNECT_DIALOGS = {
+    "reload": ("Отключение из-за неактивности", "Перезагрузить"),
+    "relogin": ("Подключение прервано", "Повторный вход"),
+}
+
+
+def _dialog_panel(frame):
+    """Быстрая проверка тёмно-серой панели до обработки боя."""
     sample = frame[300:426:6, 412:856:6]
-    if cv2.inRange(sample, (54, 54, 54), (78, 78, 78)).mean() < 180:
+    return bool(sample.size and cv2.inRange(sample, (54, 54, 54), (78, 78, 78)).mean() >= 180)
+
+
+def reconnect_button(frame, name=None):
+    """Сверить заголовок и кнопку одного диалога при другом масштабе шрифта Android."""
+    if not _dialog_panel(frame):
         return None
     lines = ocr.read(frame, (250, 200, 1030, 560))
     labels = [(ocr.normalize(line.text), line) for line in lines]
-    for title, head in labels:
-        if title != "ПОДКЛЮЧЕНИЕПРЕРВАНО":
+    for kind, (title, action) in RECONNECT_DIALOGS.items():
+        if name is not None and kind != name:
+            continue
+        head = next((line for text, line in labels if text == ocr.normalize(title)), None)
+        if head is None:
             continue
         for label, button in labels:
-            if label == "ПОВТОРНЫЙВХОД" and 45 <= button.y - head.y <= 200 and abs(button.x - head.x) < 160:
+            if label == ocr.normalize(action) and 45 <= button.y - head.y <= 200 and abs(button.x - head.x) < 160:
                 return button.x, button.y
     return None
 
@@ -127,6 +141,7 @@ class Bot:
         self.teaching = False  # на переднем плане окно обучения: человек размечает снимки, фокус не забираем
         self.focus_tried = 0.0  # когда последний раз пытались сами вернуть фокус на BlueStacks
         self.in_combat = False
+        self.interrupted_match = False  # при возврате в тот же бой не прибавлять ещё один матч
         self.combat_seen = 0.0
         self.shown = (None, time.monotonic())  # какой экран вне боя на виду и с какого момента
         self.last_click = {}
@@ -306,7 +321,7 @@ class Bot:
             return
 
         now = time.monotonic()
-        if self.in_combat and now - self.last_detect < DETECT_EVERY:  # в бою экран проверяем не на каждом кадре
+        if self.in_combat and now - self.last_detect < DETECT_EVERY and not _dialog_panel(frame):
             self.combat.step(frame)
             self._sample(frame, now)
             time.sleep(0.01)
@@ -315,20 +330,30 @@ class Bot:
         screen, pos = self._detect(frame)
         if screen:
             self.home_launches = 0
+            if screen.name in ("lobby", "matchmaking", "play_again", "results_exit", "waiting_exit", "defeat_exit"):
+                self.interrupted_match = False
         if screen and screen.action == "combat":
+            if any(now - self.last_click[key] < RELOAD_GRACE for key in RECONNECT_DIALOGS if key in self.last_click):
+                time.sleep(0.2)
+                return
             self.combat_seen = now
             if not self.in_combat:
                 self.in_combat = True
-                self.matches += 1
-                self.tasks.on_match_start()
+                if self.interrupted_match:
+                    self.interrupted_match = False
+                    log(f"Матч #{self.matches}: вернулся после разрыва связи")
+                else:
+                    self.matches += 1
+                    self.tasks.on_match_start()
+                    log(f"Матч #{self.matches}: бой начался")
                 self.combat.reset()
                 self.last_shot = now  # первые секунды — отсчёт и надпись на весь экран: снимать незачем
-                log(f"Матч #{self.matches}: бой начался")
         elif self.in_combat and (screen or now - self.combat_seen > self.cfg["combat"]["exit_grace"]):
             self.in_combat = False
             self.combat.stop()
             self.shown = (None, now)
-            log("Бой закончился")
+            self.interrupted_match = bool(screen and screen.name in RECONNECT_DIALOGS)
+            log("Соединение с боем потеряно" if self.interrupted_match else "Бой закончился")
 
         if self.in_combat:
             self.unknown_since = now
@@ -364,18 +389,20 @@ class Bot:
             self._swipe_reward(screen, pos)
         elif screen and screen.action == "click" and now - self.last_click.get(name, 0) > screen.cooldown \
                 and now - self.shown[1] >= screen.wait_first:
-            if name == "relogin":
+            if name in RECONNECT_DIALOGS:
                 self._gate()
                 fresh = self.win.grab()
-                if fresh is None:
+                if fresh is None or not self.win.is_foreground():
                     return
-                retry = self._relogin_pos(screen, fresh)
-                if not retry:
+                retry = self._reconnect_pos(screen, fresh)
+                if not retry or not self.win.is_foreground():
                     return
-                log("Подключение прервано, нажимаю «Повторный вход»")
+                title, action = RECONNECT_DIALOGS[name]
+                log(f"{title}, нажимаю «{action}»")
                 self.tasks.mode_fails = 0
                 self.tap_unknown_until = 0
                 self.ctl.click_now(*retry)
+                now = time.monotonic()
             elif name == "play_again" and self.tasks.wants_lobby():
                 log("Выхожу в лобби")
                 self.ctl.click(*self.cfg["menu"]["exit_button"])
@@ -601,12 +628,12 @@ class Bot:
         return focused
 
     @staticmethod
-    def _relogin_pos(screen, frame):
-        return screen.template.find(frame) or reconnect_button(frame)
+    def _reconnect_pos(screen, frame):
+        return screen.template.find(frame) or reconnect_button(frame, screen.name)
 
     def _detect(self, frame):
         for s in self.screens:
-            pos = self._relogin_pos(s, frame) if s.name == "relogin" else s.template.find(frame)
+            pos = self._reconnect_pos(s, frame) if s.name in RECONNECT_DIALOGS else s.template.find(frame)
             if pos:
                 return s, pos
         return None, None
@@ -614,7 +641,7 @@ class Bot:
     def _report(self, frame):
         """Режим --dry: показать совпадение с каждым шаблоном."""
         found = [s.name for s in self.screens if
-                 (self._relogin_pos(s, frame) if s.name == "relogin" else s.template.find(frame))]
+                 (self._reconnect_pos(s, frame) if s.name in RECONNECT_DIALOGS else s.template.find(frame))]
         scores = "  ".join(f"{s.name}={s.template.score:.2f}" for s in self.screens)
         log(f"{found[0] if found else '???':<16} | {scores}")
 
