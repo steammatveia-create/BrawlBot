@@ -31,6 +31,8 @@ ACCOUNT_DIGITS = (270, 22, 370, 60)  # только цифры, без знач�
 THIN_DIGIT = 10      # единица уже этого, остальные цифры шире
 QUEST_SKIP = ("РАНГОВ", "КОМАНД", "ДРУЗ", "КЛУБ")  # квесты, которые бот выполнить не может
 MODE_TABS = (0, 650, 1280, 720)  # вкладки внизу экрана выбора режима
+MODE_PAGES = 10  # страховка от зацикливания в анимированной ленте
+MODE_BUDGET = 25  # секунды на один проход
 CLIPBOARD_SYNC = 3.0  # столько секунд BlueStacks получает новый буфер обмена: сразу вставляется старый текст
 SELECT_LABEL = (60, 625, 310, 695)
 
@@ -48,6 +50,67 @@ class Quest:
         return verb + "|" + ",".join(sorted(ocr.normalize(b) for b in self.brawlers))
 
 
+def _mode_strip(frame):
+    """Миниатюра области карточек без таймеров, заголовков и вкладок."""
+    return cv2.resize(frame[180:610, 30:1250], (122, 43), interpolation=cv2.INTER_AREA)
+
+
+def _same_strip(a, b):
+    # Мелкие анимации персонажей и блеск на карточках не считаем прокруткой.
+    return (cv2.absdiff(a, b).max(axis=2) > 40).mean() < 0.12
+
+
+def _end_of_modes(frame):
+    # За последней картой остаётся широкая синяя полоса без рамок и текста.
+    edge = cv2.cvtColor(frame[150:610, 1180:1270], cv2.COLOR_BGR2HSV)
+    return (cv2.inRange(edge, (96, 170, 90), (122, 255, 255)) > 0).mean() > 0.98
+
+
+def _mute_state(hsv, point, switch=False):
+    """True — включено, False — уверенно выключено, None — не трогать."""
+    x, y = point
+    if switch:
+        # У «Блокировать предложения дружить» цветная половина активна.
+        left = hsv[y-28:y+25, x-32:x+32]
+        right = hsv[y-28:y+25, x+49:x+111]
+        if not left.size or not right.size:
+            return None
+        green = (cv2.inRange(left, (35, 115, 135), (85, 255, 255)) > 0).mean()
+        red = ((cv2.inRange(right, (0, 120, 145), (9, 255, 255)) |
+                cv2.inRange(right, (170, 120, 145), (179, 255, 255))) > 0).mean()
+        if green > 0.30 and red < 0.1:
+            return True
+        if red > 0.30 and green < 0.1:
+            return False
+        return None
+    # Пустая круглая кнопка синяя с тёмным ободком. Даже маленькая
+    # галочка, таймер или наложенное окно исключают повторный клик.
+    tile = hsv[y-18:y+19, x-18:x+19]
+    if tile.shape[:2] != (37, 37):
+        return None
+    yy, xx = np.ogrid[-18:19, -18:19]
+    r2 = yy**2 + xx**2
+    core = r2 <= 12**2
+    rim = (r2 >= 14**2) & (r2 <= 17**2)
+    blue = cv2.inRange(tile, (103, 180, 60), (118, 255, 199))
+    if (blue[core] > 0).mean() > 0.98 and (tile[:, :, 2][rim] < 115).mean() > 0.35:
+        return False
+    if (tile[:, :, 2][core] > 205).mean() > 0.20:
+        return True
+    return None
+
+
+def _invite_state(hsv, point, switch):
+    if switch:
+        return _mute_state(hsv, point, True)
+    # Уважаем и более короткий срок, если он уже выбран пользователем.
+    x, y = point
+    states = [_mute_state(hsv, (x, y - offset)) for offset in (0, 63, 126)]
+    if True in states:
+        return True
+    return None if None in states else False
+
+
 class Menu:
     def __init__(self, cfg, root, win, ctl, names=()):
         self.cfg = cfg
@@ -56,6 +119,7 @@ class Menu:
         self.tpl = {name: Template(root / t["template"], t.get("threshold", 0.8), t.get("region"))
                     for name, t in cfg["templates"].items()}
         self.tank_label = _white(load_image(root / cfg["tank_label"]))
+        self.social_title = Template(root / "templates/social_title.png", 0.80, (500, 60, 800, 120))
         self.names = {ocr.normalize(n): clean_name(n) for n in names}
         self.current = None  # имя выбранного бойца, если его выбирал бот
         self.locked = set()
@@ -468,13 +532,21 @@ class Menu:
     def _click_showdown_card(self):
         """Нажать карточку «Столкновение» во вкладке. Искать по надписи: её место меняется, когда в игре
         появляются новые события (например, «Мегабосс» встал первым и сдвинул её вправо)."""
-        for _ in range(4):
-            for line in ocr.read(self.win.grab(), (0, 140, 1280, 640)):
+        previous = None
+        for page in range(4):
+            frame = self._mode_frame()
+            if frame is None:
+                return False
+            for line in ocr.read(frame, (0, 140, 1280, 640)):
                 if ocr.normalize(line.text) == ocr.normalize("СТОЛКНОВЕНИЕ"):
                     self.ctl.click(line.x, line.y)
                     return True
-            self.ctl.drag(1100, 560, 500, 560)
-            time.sleep(1.2)
+            strip = _mode_strip(frame)
+            if page == 3 or _end_of_modes(frame) or (previous is not None and _same_strip(previous, strip)):
+                break
+            previous = strip
+            self.ctl.drag(1100, 560, 500, 560, steps=10)
+            time.sleep(0.35)
         return False
 
     # --- квесты ---
@@ -504,30 +576,63 @@ class Menu:
     def collect_free(self):
         """Карточки «НОВИНКА!» в выборе режима: открыть — дают кредиты. В магазин бот не заходит."""
         log("Собираю кредиты за «НОВИНКА!» в режимах")
-        self._collect_new_modes()
+        started = time.monotonic()
+        try:
+            self._collect_new_modes()
+        finally:
+            log(f"Проверка новинок заняла {time.monotonic() - started:.1f} с")
         self.home()
+
+    def _mode_frame(self):
+        self.ctl._check_gate()
+        frame = self.win.grab()
+        if frame is None or not self.win.is_foreground():
+            return None
+        if any("СТРОФЕЯМИ" in ocr.normalize(line.text) for line in ocr.read(frame, MODE_TABS)):
+            return frame
+        return None
 
     def _collect_new_modes(self):
         if not self.home():
             return
         self.ctl.click(*self.cfg["mode_button"])
-        if not self.find_text("С ТРОФЕЯМИ", MODE_TABS, timeout=5):
+        # Все вкладки — якоря в одной ленте. Начинаем слева один раз.
+        if not self.click_text("ОСОБЫЕ", MODE_TABS, timeout=4, wait=0.8):
             return
-        for tab in ("С ТРОФЕЯМИ", "СВОБОДНАЯ ИГРА", "СООБЩЕСТВО", "ОСОБЫЕ"):
-            if not self.click_text(tab, MODE_TABS, timeout=2):
-                continue
-            for _ in range(5):  # вкладка листается вправо
-                frame = self.win.grab()
-                pos = self.tpl["new_mode"].find(frame)
-                while pos:
-                    log("Открываю «НОВИНКА!» в режимах")
-                    self.ctl.click(*pos)
-                    time.sleep(2.5)
-                    pos = self.tpl["new_mode"].find(self.win.grab())
-                self.ctl.drag(1100, 560, 300, 560)
-                time.sleep(1.2)
-        # выбор режима мог сбиться — ensure_mode вернёт нужный
-        self.home()
+        deadline = time.monotonic() + MODE_BUDGET
+        previous = None
+        frame = self._mode_frame()
+        for page in range(MODE_PAGES):
+            if frame is None or time.monotonic() >= deadline:
+                return
+            if previous is not None and _same_strip(previous, _mode_strip(frame)):
+                break
+            for _ in range(8):
+                pos = self.locate("new_mode", frame)
+                if not pos:
+                    break
+                if time.monotonic() >= deadline:
+                    return
+                log("Открываю «НОВИНКА!» в режимах")
+                self.ctl.click(*pos)
+                # Ждём исчезновения надписи, не нажимаем повторно по той же карте.
+                for delay in (0.32, 0.3, 0.5):
+                    time.sleep(delay)
+                    frame = self._mode_frame()
+                    if frame is None:
+                        return
+                    nxt = self.locate("new_mode", frame)
+                    if not nxt or abs(nxt[0]-pos[0]) > 50 or abs(nxt[1]-pos[1]) > 50:
+                        break
+                else:
+                    log("Карточка не открылась, пропускаю страницу")
+                    break
+            if page + 1 == MODE_PAGES or time.monotonic() >= deadline or _end_of_modes(frame):
+                return
+            previous = _mode_strip(frame)
+            self.ctl.drag(1100, 560, 300, 560, steps=10)
+            time.sleep(0.35)
+            frame = self._mode_frame()
 
     # --- приглашения ---
 
@@ -546,12 +651,42 @@ class Menu:
         if not self.find_text("ОБЩЕНИЕ", (500, 60, 800, 120), timeout=3):
             self.home()
             return False
-        for point in self.cfg["mute_clicks"]:
-            self.ctl.click(*point)
-            time.sleep(0.6)
-        ok = bool(self.click_text("ПОДТВЕРДИТЬ", (840, 530, 1120, 630), timeout=3))
+        ok = self._apply_mutes()
+        if self._social_visible(self.win.grab()):
+            self.ctl.click(1100, 90)
+            time.sleep(0.4)
         self.home()
         return ok
+
+    def _social_visible(self, frame):
+        return frame is not None and self.win.is_foreground() and bool(self.social_title.find(frame))
+
+    def _apply_mutes(self):
+        changed = False
+        points = self.cfg["mute_clicks"]
+        for i, point in enumerate(points):
+            self.ctl._check_gate()
+            frame = self.win.grab()
+            if not self._social_visible(frame):
+                return False
+            hsv = cv2.cvtColor(frame, cv2.COLOR_BGR2HSV)
+            if _invite_state(hsv, point, i == 2) is not False:
+                continue
+            self.ctl.click(*point)
+            changed = True
+            time.sleep(0.35)
+        frame = self.win.grab()
+        if not self._social_visible(frame):
+            return False
+        hsv = cv2.cvtColor(frame, cv2.COLOR_BGR2HSV)
+        # Отметку на 25 дней ставим только для полного срока.
+        confirmed = all(_mute_state(hsv, p, i == 2) is True for i, p in enumerate(points))
+        if changed:
+            if not self.click_text("ПОДТВЕРДИТЬ", (840, 530, 1120, 630), timeout=2, wait=0.6):
+                return False
+        if not confirmed:
+            log("Срок 30 дней или блокировка не подтверждены. Повторно не нажимаю")
+        return confirmed
 
 
 def _card_pos(index, frame):

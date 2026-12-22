@@ -103,6 +103,57 @@ class MenuChecks(unittest.TestCase):
             self.assertEqual(choose_brawlers(roster, self.cfg), ["ШЕЙД", "ПАЙПЕР"])
             self.assertEqual(choose_target(), 1250)
 
+    def test_invites_only_click_confirmed_off(self):
+        frame = np.zeros((720, 1280, 3), np.uint8)
+        # Все три срока выключены только для друзей. Для товарищей уже выбран час.
+        for x in (222, 697):
+            for y in (281, 344, 407):
+                cv2.circle(frame, (x, y), 17, (110, 228, 90), -1)
+                cv2.circle(frame, (x, y), 12, (110, 228, 146), -1)
+        cv2.circle(frame, (697, 281), 11, (50, 225, 230), -1)
+        frame[560:620, 200:261] = (54, 240, 230)
+        self.menu._social_visible = Mock(return_value=True)
+        self.menu.click_text = Mock(return_value=True)
+        self.win.grab.return_value = cv2.cvtColor(frame, cv2.COLOR_HSV2BGR)
+        self.assertFalse(self.menu._apply_mutes())
+        self.ctl.click.assert_called_once_with(222, 407)
+        self.ctl.reset_mock()
+        self.menu.click_text.reset_mock()
+        for x in (222, 697):
+            cv2.circle(frame, (x, 407), 11, (50, 225, 230), -1)
+        self.win.grab.return_value = cv2.cvtColor(frame, cv2.COLOR_HSV2BGR)
+        self.assertTrue(self.menu._apply_mutes())
+        self.ctl.click.assert_not_called()
+        self.menu.click_text.assert_not_called()
+        self.win.grab.return_value = np.zeros_like(frame)
+        self.assertFalse(self.menu._apply_mutes())
+        self.ctl.click.assert_not_called()
+        frame[560:620, 200:261] = 0
+        frame[560:620, 280:340] = (0, 220, 230)
+        self.win.grab.return_value = cv2.cvtColor(frame, cv2.COLOR_HSV2BGR)
+        self.menu._apply_mutes()
+        self.ctl.click.assert_called_once_with(230, 592)
+
+    def test_modes_stop_when_scroll_no_longer_moves(self):
+        frame = np.zeros((720, 1280, 3), np.uint8)
+        self.menu.home = Mock(return_value=True)
+        self.menu.click_text = Mock(return_value=True)
+        self.menu._mode_frame = Mock(return_value=frame)
+        self.menu.locate = Mock(return_value=None)
+        self.menu._collect_new_modes()
+        self.ctl.drag.assert_called_once()
+
+    def test_modes_end_after_opening_last_new_card(self):
+        frame = np.zeros((720, 1280, 3), np.uint8)
+        frame[:, 1170:] = (190, 65, 0)
+        self.menu.home = Mock(return_value=True)
+        self.menu.click_text = Mock(return_value=True)
+        self.menu._mode_frame = Mock(return_value=frame)
+        self.menu.locate = Mock(side_effect=[(621, 260), None, None])
+        self.menu._collect_new_modes()
+        self.ctl.click.assert_called_with(621, 260)
+        self.ctl.drag.assert_not_called()
+
     def test_disagreeing_trophy_reads(self):
         def lines(*readings):
             return [[Mock(text=text)] for text in readings]

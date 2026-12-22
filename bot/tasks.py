@@ -53,6 +53,7 @@ class Tasks:
         self.order = None         # заказ: поднять столько-то кубков; у каждого аккаунта свой, читается в лобби
         self.accounts = Accounts(root)
         self.account = None       # папка аккаунта, который сейчас в игре
+        self.mute_retry_at = 0.0
 
     # --- события из главного цикла ---
 
@@ -121,6 +122,7 @@ class Tasks:
         if folder is None or folder == self.account:
             return
         self.account = folder
+        self.mute_retry_at = 0.0
         self.roster = Roster(folder / "roster.json")
         self.stats = Stats(folder / "brawler_stats.json")
         self.state_file = folder / "state.json"
@@ -464,9 +466,11 @@ class Tasks:
         state = self._state()
         days = self.cfg["mute_invites_every_days"]
         last = state.get("invites_muted")
-        if days and (not last or (date.today() - date.fromisoformat(last)).days >= days):
+        if days and time.monotonic() >= self.mute_retry_at and (not last or (date.today() - date.fromisoformat(last)).days >= days):
+            self.mute_retry_at = time.monotonic() + 3600
             if self.menu.mute_invites():
                 state["invites_muted"] = date.today().isoformat()
+            self.state_file.write_text(json.dumps(state, ensure_ascii=False, indent=2), encoding="utf-8")
         hours = self.cfg["free_rewards_every_hours"]
         last = state.get("free_rewards")
         if hours and (not last or (datetime.now() - datetime.fromisoformat(last)).total_seconds() >= hours * 3600):
