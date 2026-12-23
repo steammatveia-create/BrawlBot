@@ -53,6 +53,8 @@ class ReconnectTests(unittest.TestCase):
         self.lines.return_value = [Mock(text="Отключение из-за неактивности", x=543, y=313),
                                    Mock(text="ПЕРЕЗАГРУЗИТЬ", x=447, y=411)]
         bot = Bot.__new__(Bot)
+        bot.background = False
+        bot.pending_review = None
         bot.cfg = load_config()
         bot.screens = [Screen(cfg, ROOT) for cfg in bot.cfg["screens"]
                        if cfg["name"] in ("reload", "relogin", "in_match")]

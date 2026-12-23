@@ -10,6 +10,8 @@
 Оба союзника пали — до их возвращения сидеть в кусте и не стрелять: выжил один, значит, команда ещё в игре."""
 import random
 import time
+from concurrent.futures import ThreadPoolExecutor
+from collections import Counter
 
 import cv2
 import numpy as np
@@ -20,6 +22,9 @@ from .log import log
 from .path import Router, build_grid
 from .sight import CUBE_HSV, MARKER_FULL, Sight, nearest, off_map
 from .vision import in_ranges
+from .trajectory import Motion, PROJECTILES, dodge_score, predict
+
+MAP_POOL = ThreadPoolExecutor(max_workers=1, thread_name_prefix="map")
 
 UNIT ={"up": (0, -1), "down": (0, 1), "left": (-1, 0), "right": (1, 0)}
 OPPOSITE = {"up": "down", "down": "up", "left": "right", "right": "left"}
@@ -104,6 +109,8 @@ class Combat:
         self.classes = classes or {}   # тактика по классу бойца (classes в config.yaml)
         self.brawlers = brawlers or {}  # особенности отдельных бойцов (brawlers в config.yaml)
         self.ctl = controls
+        self.brawler = ""
+        self.motion = Motion()
         self.sight = Sight(cfg["sight"], root)
         self.locator = Locator([(tuple(cfg["gas"]["hsv_low"]), tuple(cfg["gas"]["hsv_high"]))])  # настоящая раскладка карты
         self.fix = None    # где камера на карте, если карта определилась; иначе видим по цвету
@@ -125,13 +132,18 @@ class Combat:
             return [(tuple(lo), tuple(hi)) for lo, hi in colors.get(name, [])]
         walls, gas = self.base["walls"], self.base["gas"]
         bushes = [(tuple(lo), tuple(hi)) for lo, hi in self.base.get("bushes", [])] + extra("bush")
-        self.walls_hsv = [(tuple(lo), tuple(hi)) for lo, hi in walls["hsv"]] + extra("wall")
+        # Верхние грани коралловых блоков и светлых металлических стен.
+        blocks = [((0, 82, 214), (4, 137, 255)), ((177, 82, 214), (179, 137, 255)),
+                  ((115, 22, 215), (132, 82, 255))]
+        self.walls_hsv = [(tuple(lo), tuple(hi)) for lo, hi in walls["hsv"]] + blocks + extra("wall")
         self.solid_hsv = [(tuple(lo), tuple(hi)) for lo, hi in walls["solid_hsv"]] + extra("solid")
         self.gas_hsv = [(tuple(gas["hsv_low"]), tuple(gas["hsv_high"]))]  # цвет газа не учится: в рамку вокруг дыма попадает пол
         self.bush_hsv = [BUSH_HSV] + bushes
         self.around_hsv = [AROUND_HSV] + bushes
         self.not_hsv = {cls: extra(f"not_{cls}") for cls in ("wall", "solid", "gas", "bush")}  # показано как «это земля»
         self.sight.cube_hsv = [CUBE_HSV] + extra("cube")
+        self.shells = PROJECTILES + extra("projectile")
+        self.sight.enemy_offset = int(colors.get("enemy_offset", self.sight.cfg["enemy_body_offset"]))
 
     def without_shown(self, mask, hsv, cls):
         """Убрать из маски цвета, которые человек показал как «это земля, а не стена, куст или газ»."""
@@ -179,6 +191,10 @@ class Combat:
     def set_brawler(self, name, cls):
         """Тактика под бойца: сначала по классу, потом его настоящая дальность атаки, потом поправки для конкретного бойца."""
         self.cfg = dict(self.base)
+        self.brawler = name
+        piper = ocr.normalize("ПАЙПЕР") in ocr.normalize(name) or name.upper() == "PIPER"
+        if piper:
+            cls = "marksman"
         self.cfg.update(self.classes.get(cls, self.classes.get("unknown", {})))
         tiles = self._range_of(name)
         if tiles:
@@ -186,6 +202,18 @@ class Combat:
             self.cfg["attack_range"] = reach
             self.cfg["engage_range"] = max(self.cfg["engage_range"], reach + ENGAGE_MARGIN)
             self.cfg["keep_distance"] = min(self.cfg["keep_distance"], int(reach * KEEP_SHARE))
+        # Базовые стили по классу и личной дальности. Явные настройки бойца имеют приоритет.
+        reach = self.cfg["attack_range"]
+        if cls in ("marksman", "support", "controller", "artillery", "damage"):
+            share = {"marksman": .78, "support": .64, "controller": .56, "artillery": .69, "damage": .48}[cls]
+            self.cfg["keep_distance"] = int(share * reach)
+        if cls == "marksman" and reach >= 350:
+            self.cfg.update(aim=True, projectile_speed=930, reserve=1)
+        if piper:
+            self.cfg.update(label="Пайпер — снайпер", escape_super=True, attack_range=420,
+                            keep_distance=335, engage_range=485, strafe=True, aim=True,
+                            retreat_hp=.42, recover_hp=.72, fight_margin=-.08, over_walls=False,
+                            reserve=1, projectile_speed=1080, attack_hold=.10, attack_interval=(.51, .59))
         extra = next((v for k, v in self.brawlers.items() if k.upper() in name.upper()), {})
         self.cfg.update(extra)
         notes = f", {extra['note']}" if extra.get("note") else ""
@@ -201,6 +229,16 @@ class Combat:
         return ranges[max(found, key=len)] if found else None
 
     def reset(self):
+        self.motion.reset()
+        self.velocities = {}
+        self.incoming, self.dodge_until = [], 0.
+        self.started, self.frame_delay = None, 0.
+        self.counts, self.risks = Counter(), Counter()
+        self.last_risk = None
+        self.last_frame = None
+        self.ammo_at, self.ammo = -1., None
+        self.walls, self.clearance = None, None
+        self.shot_mask = None
         self.awaiting_return = False
         self.direction = None
         self.turn_at = 0.0
@@ -234,15 +272,45 @@ class Combat:
                 f"карта {title}, камера известна {self.locator.share(time.monotonic()):.0%} боя")
         self.reset()
 
-    def step(self, frame):
+    def step(self, frame, captured_at=None):
         now = time.monotonic()
+        if captured_at is not None:
+            if now - captured_at > .30:
+                self.ctl.release_all()
+                self.direction, self.plan_at = None, 0.
+                self.motion.reset()
+                return
+            if captured_at == self.last_frame:
+                return
+            self.last_frame = captured_at
+        self.started = self.started or now
+        self.counts["frames"] += 1
         small = cv2.resize(frame, None, fx=1 / SCALE, fy=1 / SCALE, interpolation=cv2.INTER_AREA)
-        view = self.sight.look(frame)
+        # До привязки карты поиск по стенам не требует позиции игрока.
+        # Завершаем задачу до любого чтения или сброса состояния Locator.
+        search = not self.locator.layout and not self.awaiting_return and now >= self.locator.next_at
+        if search:
+            pending = MAP_POOL.submit(self.locator.update, small, now)
+            try:
+                view = self.sight.look(frame)
+            finally:
+                self.fix = pending.result()
+        else:
+            view = self.sight.look(frame)
         # Таймер исчезает и при переходе к наблюдению за победителем.
         if self.awaiting_return and not view.respawn and view.me is None:
             return
+        if view.respawn and not self.awaiting_return:
+            self.counts["respawns"] += 1
+            if self.last_risk and now - self.last_risk[0] < 2.5:
+                self.risks.update(self.last_risk[1])
+            self.last_risk = None
         self.awaiting_return = view.respawn
         if view.respawn:
+            self.ammo_at, self.ammo = -1., None
+            self.motion.reset()
+            self.velocities.clear()
+            self.incoming, self.dodge_until = [], 0.
             self.locator.respawning()
             self.fix = None
             self.ctl.release_all()
@@ -255,8 +323,15 @@ class Combat:
             self._log("respawn", "Жду возвращения", now)
             return
         self._watch_team(view, now)
+        if self.cfg.get("reserve"):
+            if view.ammo is not None:
+                self.ammo_at, self.ammo = now, view.ammo
+            elif now - self.ammo_at < .45:
+                view.ammo = self.ammo
         hp = self._health(view.hp, now)
-        self.fix = self.locator.update(small, now, view.me)
+        if not search:
+            self.fix = self.locator.update(small, now, view.me)
+        self.incoming = self.motion.update(small, view, captured_at or now, self.shells)
         if view.lag:  # плохая связь: картинка стоит, хотя боец не упёрся, поворачивать незачем
             self.still_since = None
         stuck = self.direction is not None and not view.lag and self._stuck(small, now, view.me)
@@ -266,11 +341,30 @@ class Combat:
             self.stuck_modes[self.mode] = self.stuck_modes.get(self.mode, 0) + 1
             self._log_bump(view.me, now)
         me = view.me or CENTER
-        if stuck or now >= self.plan_at:
-            self.plan_at = now + self.cfg["replan"]
+        if stuck or self.incoming or now >= self.plan_at:
+            interval = self.cfg["replan"]
+            if view.enemies and self.cfg.get("projectile_speed"):
+                interval = min(interval, .11)
+            self.plan_at = now + interval
             self._plan(small, view, me, hp, stuck, now)
         if view.me is not None:
-            self._shoot(view, me, now)
+            risks = []
+            if view.ammo == 0:
+                risks.append("без патронов")
+            if self.mode == "gas":
+                risks.append("рядом газ")
+            if self.incoming:
+                risks.append("летит снаряд")
+            if sum(_dist(e, me) < 370 for e in view.enemies) > 1 + len(view.mates):
+                risks.append("численное меньшинство")
+            if stuck:
+                risks.append("упёрся в стену")
+            self.last_risk = now, risks
+            self.frame_delay = min(.18, max(0., time.monotonic() - (captured_at or now)) + .035)
+            if not view.lag and (captured_at is None or time.monotonic() - captured_at < .30):
+                self._shoot(view, me, now)
+            else:
+                self.last_enemies = (now, [])
         else:
             self.last_enemies = (now, [])
         warned = view.idle and now - self.wiggled_at >= IDLE_REPEAT
@@ -331,14 +425,50 @@ class Combat:
                 self.run_until = now + ALONE_RUN
         return now < self.run_until
 
+    def _landing(self, me, enemies):
+        """Для прыжка Пайпер проверяем зону приземления, через стены прыгать можно."""
+        if self.clearance is None or self.walls is None:
+            return None
+        scores = []
+        for direction in DIRECTIONS:
+            vector = VECTORS[direction]
+            points = [tuple(me + vector * radius) for radius in (220, 260, 300)]
+            if not all(self._on_screen(p) for p in points):
+                continue
+            safe = True
+            for x, y in points:
+                i, j = int(y / SCALE), int(x / SCALE)
+                zone = np.s_[i-4:i+5, j-4:j+5]
+                if (self.walls[zone].any() or self.outside[zone].any() or self.clearance[zone].min() < GAS_NEAR
+                        or (self.land and self.land.water[zone].any())):
+                    safe = False
+                    break
+            if safe:
+                gap = min(nearest(enemies, p)[1] for p in points)
+                if gap > 190:
+                    scores.append((gap, points[1]))
+        return max(scores)[1] if scores else None
+
     def _shoot(self, view, me, now):
         """Стрелять только по цели в радиусе, без стены на пути и если есть патроны.
         Атака и супер — с прицелом мышью (на опережение), гаджет и гиперзаряд — нажатием."""
         previous_at, previous = self.last_enemies
-        lead = self._lead(view.enemies, now)
+        lead = self._lead(view.enemies, now, me)
         if now < self.alone_until:  # союзников нет: выстрел выдаст куст
             return
         enemy, dist = nearest(view.enemies, me)
+        closest = dist
+        escape = self.cfg.get("escape_super")
+        if (escape and "super" in view.ready and dist < 155 and self.ctl.has("aim_super")
+                and now >= self.next_tap.get("super", 0) and self._clear_shot(me, enemy)
+                and (dist < 115 or self.healing or view.ammo == 0 or len(view.enemies) > 1)):
+            landing = self._landing(me, view.enemies)
+            if landing:
+                self.ctl.aim("super", me, landing, .12)
+                self.counts["super"] += 1
+                self.next_tap["super"] = now + 1.6
+                self.next_tap["attack"] = now + 1.0
+                return
         if self.healing and dist > DEFEND_RANGE:
             return  # не сбивать регенерацию дальним выстрелом или атакой ящика
         manual = self.cfg["aim"] and self.ctl.has("aim_attack")
@@ -346,8 +476,15 @@ class Combat:
             # Автоприцел выбирает сам, а мышью можно добить другого врага в прямой видимости.
             reach = min(DEFEND_RANGE, self.cfg["attack_range"]) if self.healing else self.cfg["attack_range"]
             visible = [e for e in view.enemies if _dist(me, e) <= reach and self._clear_shot(me, e)]
+            if self.cfg.get("escape_super"):
+                visible = [e for e in visible if 0 < e[1] < 720]
+                if not visible:
+                    enemy = None
             if visible:
-                enemy = min(visible, key=lambda e: _dist(me, e) + 0.45 * reach * e[2])
+                def priority(e):
+                    d = _dist(me, e)
+                    return (d >= 105, e[2] > .24, .6 * e[2] + .4 * d / reach)
+                enemy = min(visible, key=priority)
                 dist = _dist(me, enemy)
         if enemy is not None and dist <= self.cfg["attack_range"] and self._clear_shot(me, enemy):
             # На стыке эффектов и своего бойца иногда виден обрывок шкалы.
@@ -370,8 +507,14 @@ class Combat:
         dx, dy = lead.get(id(target), (0, 0))
         aim = (target[0] + dx, target[1] + dy)
         if manual and (_dist(me, aim) > self.cfg["attack_range"] or not self._clear_shot(me, aim)):
+            if self.cfg.get("projectile_speed") and dist > DEFEND_RANGE and (dx or dy):
+                return  # цель уходит за стену или из радиуса
             aim = target[:2]
         for action, (lo, hi) in actions:
+            if escape and (action == "super" or (action == "gadget" and closest > 145)):
+                continue
+            if action == "hypercharge" and escape and closest > 175:
+                continue
             if action != "attack" and action not in view.ready:
                 continue
             if not self.ctl.has(action) or now < self.next_tap.get(action, 0):
@@ -380,32 +523,33 @@ class Combat:
                 lo, hi = self.cfg["attack_interval"]  # у бойца свой темп атаки (Амбер)
             if action == "attack" and view.ammo == 0:
                 continue
+            if (action == "attack" and self.cfg.get("reserve") and view.ammo == 1
+                    and dist > DEFEND_RANGE and len(target) >= 3 and target[2] > .24):
+                continue
             if action in ("attack", "super") and manual:
                 if not self.ctl.has("aim_" + action):
                     continue
                 hold = self.cfg.get("attack_hold", 0.12) if action == "attack" else 0.12
                 self.ctl.aim(action, me, aim, hold)
+                if action == "attack" and (abs(dx) + abs(dy) > 3):
+                    self.counts["lead"] += 1
             else:
                 self.ctl.tap(action)
+            self.counts[action] += 1
             self.next_tap[action] = now + random.uniform(lo, hi)
             if action == "super":
                 # Не совмещаем нажатие ульты с обычным выстрелом.
                 self.next_tap["attack"] = max(self.next_tap.get("attack", 0), now + 0.20)
                 return
+            if escape:
+                return  # новое решение после свежего кадра
 
-    def _lead(self, enemies, now):
+    def _lead(self, enemies, now, me=CENTER):
         """Опережение для каждого врага: куда он сместится, пока летит снаряд (по движению между кадрами)."""
         t0, before = self.last_enemies
         self.last_enemies = (now, enemies)
-        dt = now - t0
-        lead = {}
-        if not before or not 0.02 < dt < 0.5:
-            return lead
-        for e in enemies:
-            prev, d = nearest(before, e)
-            if prev is not None and d < 80:
-                vx, vy = (e[0] - prev[0]) / dt, (e[1] - prev[1]) / dt
-                lead[id(e)] = (vx * self.cfg["aim_lead"], vy * self.cfg["aim_lead"])
+        lead, self.velocities = predict(enemies, before, self.velocities, now - t0,
+                                        self.motion.shift, me, self.cfg, self.frame_delay)
         return lead
 
     def _clear_shot(self, me, target):
@@ -420,10 +564,19 @@ class Combat:
         n = int(max(abs(x1 - x0), abs(y1 - y0)))
         if n < 6:
             return True
-        h, w = self.walls.shape
+        mask = self.shot_mask if self.shot_mask is not None else self.walls
+        h, w = mask.shape
         # концы отрезка не считаем: сам боец и цель стоят рядом со стенами, а верх стены рисуется выше её основания
         pts = [(round(x0 + (x1 - x0) * k / n), round(y0 + (y1 - y0) * k / n)) for k in range(3, n - 2)]
-        hits = sum(self.walls[min(max(y, 0), h - 1), min(max(x, 0), w - 1)] for x, y in pts)
+        hits = run = 0
+        for x, y in pts:
+            if mask[min(max(y, 0), h - 1), min(max(x, 0), w - 1)]:
+                hits += 1
+                run += 1
+                if run >= 4:
+                    return False
+            else:
+                run = 0
         return hits / max(len(pts), 1) < self.cfg["walls"]["block_share"]
 
     def _plan(self, small, view, me, hp, stuck, now):
@@ -433,6 +586,10 @@ class Combat:
         self.bodies = [p[:2] for p in view.enemies + view.mates]
         self._gas(hsv, now)
         self.walls = self._wall_mask(hsv)
+        self.shot_mask = None
+        if self.cfg.get("projectile_speed") and not self.fix:
+            # Крышка блока выше основания, пуля задевает и угол стены.
+            self.shot_mask = cv2.dilate(self.walls.astype(np.uint8), np.ones((10, 5), np.uint8), anchor=(2, 8))
         blocked = self._blocked_directions()
         small_me = (me[0] / SCALE, me[1] / SCALE)
         here = self._clearance_at(small_me)
@@ -444,6 +601,11 @@ class Combat:
         near_gas = here < (GAS_CLEAR if self.mode == "gas" else GAS_NEAR)
         goal = None  # точка, куда идти (кадр 1280x720); want — направление, если точки нет
         threats = [e for e in view.enemies if _dist(e, me) <= self.cfg["engage_range"]]
+        if self.cfg.get("escape_super"):
+            # Укрытие даёт время перезарядиться. Дальние цели за стеной не окружают нас.
+            exposed = [e for e in threats if _dist(e, me) < 175 or self._clear_shot(me, e)]
+            if exposed:
+                threats = exposed
         box, box_dist = nearest([b for b in view.boxes if self._gas_ok(b, me, now)], me)
         # кубы, возле которых нет врагов и газа: за кубом у врага под носом не идём
         safe_cubes = [c for c in view.cubes if nearest(view.enemies, c)[1] > self.cfg["cube_enemy_gap"]
@@ -478,10 +640,16 @@ class Combat:
             to_enemy = _unit((enemy[0] - me[0], enemy[1] - me[1]))
             stronger = hp >= enemy[2] + self.cfg["fight_margin"] or allies > 1
             brave = len(threats) <= allies and not self.healing and stronger and view.ammo != 0
+            if self.cfg.get("escape_super"):
+                brave = brave and dist >= 195 and (view.ammo != 1 or enemy[2] <= .24)
             if not brave:
                 mode = "flee"
             elif to_enemy is None:
                 mode, want = "fight", "stop"
+            elif self.cfg.get("escape_super") and dist < self.cfg["keep_distance"]:
+                mode, want = "fight", -to_enemy
+            elif self.cfg.get("escape_super") and not self._clear_shot(me, enemy):
+                mode, want = "fight", np.array([-to_enemy[1], to_enemy[0]]) * self.side
             elif dist > self.cfg["attack_range"] or not self._clear_shot(me, enemy):
                 mode, goal = "fight", enemy
             elif dist < self.cfg["keep_distance"]:
@@ -498,7 +666,7 @@ class Combat:
                 mode, want = "heal", "stop"
             else:
                 mode, goal = "heal", bush
-        elif mate_fight and view.ammo != 0:
+        elif mate_fight and view.ammo != 0 and len(mate_fight) <= allies:
             mode, goal = "help", nearest(mate_fight, me)[0]
         elif cube is not None and cube_dist <= self.cfg["cube_range"]:
             # куб силы на земле — подобрать: каждый куб добавляет здоровья и урона до конца матча
@@ -532,6 +700,32 @@ class Combat:
         obstacles = self.walls | self.outside | self._solid_mask(hsv)
         if self.land:
             obstacles |= self.land.water
+        if self.incoming and not near_gas and view.me and self.cfg.get("dodge", True):
+            options = []
+            for i, d in enumerate(DIRECTIONS):
+                if blocked[i] or danger[i] > .01 or d not in self._allowed(now):
+                    continue
+                vx, vy = VECTORS[d]
+                x, y = round(small_me[0] + vx * 10), round(small_me[1] + vy * 10)
+                if not (2 <= x < obstacles.shape[1]-2 and 2 <= y < obstacles.shape[0]-2):
+                    continue
+                if obstacles[y-2:y+3, x-2:x+3].any() or self.clearance[y, x] < GAS_MARGIN:
+                    continue
+                score = dodge_score((vx, vy), self.incoming)
+                if d == self.direction:
+                    score += .045
+                if threats:
+                    score += min(nearest(threats, (x * SCALE, y * SCALE))[1], 300) / 3000
+                options.append((score, d))
+            if options:
+                _, best = max(options)
+                if now >= self.dodge_until:
+                    self.counts["dodge"] += 1
+                    self._log("dodge", "Уклоняюсь от снаряда", now)
+                if best != self.direction:
+                    self._go(best, now)
+                self.dodge_until = self.plan_at = now + .15
+                return
         if mode == "gas":
             want = self._escape(obstacles, small_me, here, now)
             if want is None:  # дальше от газа отсюда не уйти

@@ -582,6 +582,54 @@ def _learn_buttons(root, samples, cfg, screens):
     return buttons, waits, lines
 
 
+def _learn_aim(combat, samples, colors):
+    """Медиана поправки к центру рамки. Не сдвигать прицел по единичной ошибке."""
+    shifts = []
+    for sample in samples:
+        boxes = _boxes(sample, "enemy")
+        if not boxes:
+            continue
+        errors = []
+        for x, y, _ in look(combat, sample.frame).enemies:
+            matched = [(a, b, c, d) for a, b, c, d in boxes
+                       if a <= x <= c and b <= y <= d and c-a <= 135 and 30 <= d-b <= 155]
+            if len(matched) == 1:
+                _, b, _, d = matched[0]
+                errors.append((b+d)/2-y)
+        if errors:
+            shifts.append(float(np.median(errors)))
+    if len(shifts) >= 5:
+        delta = int(round(np.median(shifts)))
+        if 3 <= abs(delta) <= 16 and np.mean(np.abs(np.asarray(shifts)-delta) < 7) >= .75:
+            colors["enemy_offset"] = combat.sight.enemy_offset + delta
+            return True, f"Центр цели — поправка {delta:+d} пикс. по {len(shifts)} кадрам"
+
+
+def _learn_projectile(samples, others, colors):
+    training = []
+    for sample in samples:
+        crops = [sample.hsv[y//4:(b+3)//4, x//4:(a+3)//4] for x, y, a, b in _boxes(sample, "projectile")
+                 if 5 <= a-x <= 64 and 5 <= b-y <= 64]
+        if crops:
+            pixels = np.vstack([crop.reshape(-1, 3) for crop in crops])
+            bright = pixels[(pixels[:, 1] > 115) & (pixels[:, 2] > 165)]
+            if len(bright) >= 3:
+                training.append((bright, sample.hsv))
+    if not training:
+        return
+    if len(training) >= 3:
+        # Последний снимок не участвует в подборе. Фон проверяем по полному полю.
+        for bounds in _candidates(np.vstack([p for p, _ in training[:-1]])):
+            lo, hi = map(tuple, bounds)
+            if any(cv2.countNonZero(cv2.inRange(p.reshape(-1, 1, 3), lo, hi)) < 3 for p, _ in training):
+                continue
+            controls = [h for _, h in training] + list(others[:12])
+            if all(cv2.countNonZero(cv2.inRange(h, lo, hi)) < h.shape[0]*h.shape[1]*.015 for h in controls):
+                colors["projectile"] = [bounds]
+                return True, f"Цвет снаряда подтверждён на {len(training)} кадрах. Для уклонения нужна траектория"
+    return False, "Для снаряда обведи ядро одинакового цвета хотя бы на трёх разных кадрах"
+
+
 def learn(root, cfg, combat, screens, frames, other_frames):
     """frames: [(имя, кадр, разметка)]. Пишет learned.yaml и отчёт, возвращает строки [(получилось, текст)]."""
     samples = [_make_sample(name, frame, labels, combat) for name, frame, labels in frames]
@@ -601,13 +649,17 @@ def learn(root, cfg, combat, screens, frames, other_frames):
     if line:
         lines.append(line)
     combat.apply_learned(colors)
+    for line in (_learn_aim(combat, fights, colors), _learn_projectile(fights, others, colors)):
+        if line:
+            lines.append(line)
+    combat.apply_learned(colors)
     for cls, name in OBJECTS.items():
         if cls == "cube":
             continue
         data = [s for s in fights if _boxes(s, cls) or s.labels.get("done")]
         hits, missed, extra = _count_objects(combat, data, cls)
         if hits + missed:
-            lines.append((hits >= missed, f"{name}: бот нашёл {hits} из {hits + missed}, лишнего {extra}. По цвету этому не научить, разметка копится для следующего шага"))
+            lines.append((hits >= missed, f"{name}: бот нашёл {hits} из {hits + missed}, лишнего {extra}."))
     lines += _helper_lines(combat, samples)
     buttons, waits, button_lines = _learn_buttons(root, samples, cfg, screens)
     lines += button_lines

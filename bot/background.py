@@ -167,11 +167,14 @@ class AndroidWindow(GameWindow):
         self.check_game()
 
     def grab(self):
+        return self.snapshot()[1]
+
+    def snapshot(self):
         self.check_game()
         snap = self.latest
         if self.error or not snap or time.monotonic() - snap[0] > 2:
             raise BackgroundError("Кадры BlueStacks не обновляются. " + (self.error or ""))
-        return snap[1]
+        return snap
 
     def is_foreground(self):
         # Важен фокус Android. Окно Windows может быть перекрыто или свёрнуто.

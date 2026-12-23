@@ -1,0 +1,85 @@
+<!doctype html>
+<html lang="ru"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>BrawlBot · Пульт</title>
+<style>
+*{box-sizing:border-box}body{margin:0 auto;padding:42px 32px 60px;max-width:1140px;background:#10131a;color:#ecf0f9;font:16px/1.5 "Segoe UI",sans-serif;font-variant-numeric:tabular-nums}
+header,.row,.actions{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap}
+h1,h2,p{margin:0}h1{font-size:30px;letter-spacing:-1px}h2{font-size:20px}p,label,small,.muted{color:#a7b3c9}
+header{margin-bottom:26px}header b{color:#63e2c8}section{border:1px solid #303747;border-radius:20px;background:#191e29;padding:25px}
+main{display:grid;grid-template-columns:350px 1fr;gap:20px}label,select,input{display:block;width:100%}label{margin-top:16px;font-size:14px}
+input,select,button{padding:11px 14px;border:1px solid #414a60;background:#11161f;color:inherit;font:inherit;border-radius:10px}
+input,select{margin-top:6px;color:#f4f6fb;font-size:16px}button{cursor:pointer;background:#293040;font-weight:600}button:hover{border-color:#65dccc}
+:disabled{opacity:.52;cursor:default}#start{color:#09221e;background:#64ddc5;border:0}#stop{color:#ffacb3}#exit{background:transparent}
+.actions{margin:24px 0 16px}.actions>*{flex:1}.metrics{display:grid;grid-template-columns:repeat(3,1fr);gap:10px;margin:20px 0}
+.metrics div{background:#242b3b;border-radius:14px;padding:14px}strong{font-size:25px;display:block}#filter{width:auto;max-width:195px}
+#live{padding:15px 0 0;color:#83e3d1}#error{color:#ffb8a7}#recent>div{border-top:1px solid #343b4b;padding:12px 0}
+#recent span{color:#94a4bd;font-size:14px}#recent{margin-top:12px}#recent b{float:right}#report{margin:8px 0 20px}
+@media(max-width:850px){main{grid-template-columns:1fr}body{padding:18px}.metrics div{padding:10px}}
+</style>
+<header><div><h1>Brawl<b>Bot</b></h1><p id="status">Подключение…</p></div><button id="exit">Вернуться в консоль</button></header>
+<main><section><h2>Настройки игры</h2>
+<form id="settings">
+<label>Задача<select id="task"><option value="push">Боец до цели</option><option value="trophies">Кубки по плану</option><option value="quests">Квесты</option></select></label>
+<div id="push"><label>Боец<select id="hero"></select></label>
+<label>Цель с учётом прайма<input id="target" type="number" min="1" max="999999999" value="1000" required></label></div>
+<label>Столкновение<select id="mode"><option value="solo">Одиночное</option><option value="duo">Парное</option><option value="trio">Тройное</option></select></label>
+<label>Минуты, 0 — без ограничения<input id="minutes" type="number" min="0" max="1440" value="0" required></label>
+<div class="actions"><button id="start" disabled>Старт</button><button type="button" id="pause" disabled>Пауза</button><button type="button" id="stop" disabled>Стоп</button></div></form>
+<p id="input"></p><div id="live" role="status"></div><p id="error" role="alert"></p>
+</section>
+<section><div class="row"><h2>Разбор боёв</h2><select id="filter" aria-label="Статистика бойца"><option value="">Все бойцы</option></select></div>
+<div class="metrics"><div><small>Первые места</small><strong id="wins">—</strong></div><div><small>Среднее место</small><strong id="average">—</strong></div><div><small>Кубков в час</small><strong id="rate">—</strong></div></div>
+<p id="total"></p><p id="report"></p><h2>Последние матчи</h2><div id="recent"></div>
+<small>Команды атаки и уклонения показывают решения бота. Попадания и причины поражения по ним определить нельзя.</small></section></main>
+<script>
+const $=id=>document.getElementById(id);
+const put=(id,t)=>$(id).textContent=t;
+let timer, busy=false;
+async function request(action){
+ const body={action,filter:$('filter').value};
+ for(const k of ['mode','task','target','hero','minutes'])body[k]=$(k).value;
+ const res=await fetch('/command',{method:'POST',headers:{'Content-Type':'application/json','X-Panel':'__TOKEN__'},body:JSON.stringify(body)});
+ const data=await res.json(); if(!res.ok)throw Error(data.error||'Перезапусти пульт');return data;
+}
+function draw(d){
+ const h=d.history;
+ put('status',d.active?(d.paused?'Игра на паузе':'Игра запущена'):'Готов к запуску');
+ $('start').disabled=$('exit').disabled=d.active;
+ for(const id of ['pause','stop'])$(id).disabled=!d.active;
+ for(const el of document.querySelectorAll('form input, form select'))el.disabled=d.active;
+ put('pause',d.paused?'Продолжить':'Пауза');
+ put('live',d.active?(d.name||'Выбор бойца')+' · Атаки '+(d.actions.attack||0)+' · Уклонения '+(d.actions.dodge||0):'');
+ if(d.error)put('error',d.error);
+ put('wins',h.wins===null?'—':h.wins+'%');put('average',h.average??'—');put('rate',h.rate??'—');
+ put('total','Матчей '+h.matches+' · Место распознано в '+h.places);
+ const risks=Object.entries(h.risks).map(([k,v])=>k+' ×'+v);
+ put('report',risks.length?'Перед возвращением в бой — '+risks.join(', '):'');
+ $('recent').replaceChildren();
+ for(const r of h.recent){
+  const row=document.createElement('div'),b=document.createElement('b'),s=document.createElement('span');
+  b.textContent=r.place?'Место '+r.place:'—';
+  s.textContent='Атаки '+(r.actions.attack||0)+' · С упреждением '+(r.actions.lead||0)+' · Уклонения '+(r.actions.dodge||0)+' · Супер '+(r.actions.super||0);
+  row.append(b,r.name+' · '+r.at.slice(0,16).replace('T',' '),document.createElement('br'),s);$('recent').append(row);
+ }
+ if(!h.recent.length)put('recent','Здесь появятся результаты новых матчей.');
+}
+async function send(action){
+ if(busy)return; busy=true;
+ try{
+  if(action!=='state')put('error','');
+  const data=await request(action);
+  if(action==='exit'){clearInterval(timer);document.body.textContent='Пульт закрыт. Можно вернуться в консоль.';return;}
+  draw(data);
+ }catch(e){put('error',e.message)}finally{busy=false}
+}
+$('settings').onsubmit=e=>{e.preventDefault();send('start')};
+for(const id of ['pause','stop','exit'])$(id).onclick=()=>send(id);
+$('filter').onchange=()=>send('state');
+$('task').onchange=()=>{$('push').hidden=$('task').value!=='push';$('target').required=!$('push').hidden};
+request('init').then(d=>{
+ for(const name of d.heroes)for(const id of ['hero','filter'])$(id).add(new Option(name,name));
+ $('hero').value='ПАЙПЕР';$('mode').value=d.mode;
+ put('input',d.background?'Фоновое управление включено. Окно игры можно оставить открытым.':'Управление мышью и клавиатурой. После старта переключись в BlueStacks.');
+ send('state');timer=setInterval(()=>send('state'),2000);
+}).catch(e=>put('error',e.message));
+</script></html>

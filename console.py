@@ -230,6 +230,20 @@ def clean_old_temp():
 
 
 def main():
+    if "--practice-piper" in sys.argv:
+        from bot.practice import practice
+        raise SystemExit(0 if practice() else 1)
+    if "--panel" in sys.argv:
+        from bot.panel import main as show_panel
+        show_panel()
+        return
+    if "--review-video" in sys.argv:
+        from bot.replay import analyze
+        index = sys.argv.index("--review-video")
+        if index + 1 >= len(sys.argv):
+            raise SystemExit("После --review-video укажи путь к записи")
+        print(analyze(sys.argv[index+1], ROOT, load_config(), limit=0 if "--no-import" in sys.argv else 90))
+        return
     if "--check-background" in sys.argv:
         import win32gui
         from bot.background import AndroidWindow, BackgroundError
@@ -310,6 +324,9 @@ def main():
         print("  9. Проверить зрение на размеченных кадрах без запуска игры")
         state = "включён" if cfg.get("background") else "выключен"
         print(f" 10. Фоновый режим ({state}) — переключить")
+        print(" 11. Графический пульт и разбор боёв")
+        print(" 12. Разобрать видеозапись и добавить кадры в обучение")
+        print(" 13. Проверить Пайпер на открытой тренировочной площадке (45 с, ADB)")
         print("  0. Выход")
         choice = ask("\nВыбор: ", "0")  # ввод закрыт (запуск из скрипта) — выйти, а не крутить меню
         if choice == "1":
@@ -349,6 +366,22 @@ def main():
             if enabled:
                 print("В BlueStacks включи Настройки → Дополнительно → Android Debug Bridge (ADB).")
                 print("Запусти Brawl Stars. Окно BlueStacks можно закрыть другими окнами.")
+                ask("Enter — в меню")
+        elif choice == "11":
+            from bot.panel import main as show_panel
+            show_panel()
+        elif choice == "13":
+            from bot.practice import practice
+            practice()
+            ask("Enter — в меню")
+        elif choice == "12":
+            from bot.replay import analyze
+            path = ask("Путь к записи игры (MP4, AVI или MKV), Enter — назад: ").strip('"')
+            if path:
+                try:
+                    print(analyze(path, ROOT, cfg))
+                except (ValueError, OSError, RuntimeError) as exc:
+                    print(f"Не удалось прочитать запись — {exc}")
                 ask("Enter — в меню")
         elif choice == "0":
             return

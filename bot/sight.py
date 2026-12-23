@@ -63,7 +63,8 @@ def off_map(shape, me, scale=1):
     mask = np.zeros(shape, bool)
     if CLAMP_TOP <= me[1] <= CLAMP_BOTTOM and CLAMP_LEFT <= me[0] <= CLAMP_RIGHT:
         return mask
-    ys, xs = np.mgrid[0:shape[0], 0:shape[1]] * scale
+    ys = np.arange(shape[0])[:, None] * scale
+    xs = np.arange(shape[1])[None, :] * scale
     if me[1] < CLAMP_TOP:
         mask |= ys < MAP_TOP
     if me[1] > CLAMP_BOTTOM:
@@ -156,7 +157,7 @@ def _own_from_bar(hsv):
     return None
 
 
-def _health_bars(hsv):
+def _health_bars(hsv, detailed=False):
     """Цифры центрированы даже при пустой полоске. Проверяем заливку сразу под ними.
     Прозрачные кнопки закрывают часть поля, но под ними часто видны и цифры, и полоска."""
     white = cv2.inRange(hsv, (0, 0, 213), (180, 74, 255))
@@ -169,7 +170,7 @@ def _health_bars(hsv):
     _, _, stats, _ = cv2.connectedComponentsWithStats(joined)
     half = ENEMY_BAR_FULL // 2
     for x, y, w, h, area in stats[1:].tolist():
-        if not (6 <= h <= 18 and 15 <= w <= 48 and area >= 0.47 * w * h):
+        if not (6 <= h <= 18 and 15 <= w <= 56 and area >= 0.47 * w * h):
             continue
         cx, bottom = x + w // 2, y + h
         if cx < 24 or cx >= hsv.shape[1] - 24 or bottom + 4 >= hsv.shape[0]:
@@ -189,6 +190,8 @@ def _health_bars(hsv):
             if cv2.countNonZero(cv2.inRange(name, (85, 65, 160), (100, 255, 255))) > 60:
                 ally |= (86 <= hue) & (hue <= 98) & (sat >= 20) & (val >= 225)
         enemy = ((hue <= 30) | (hue >= 170)) & (sat >= 96) & (val >= 168)
+        if w > 48 and np.count_nonzero(enemy & (sat >= 165)) < 85:
+            continue
         for friendly, mask in ((True, ally), (False, enemy)):
             cols = np.flatnonzero(mask.sum(axis=0) >= 2)
             if len(cols) < 5 or cols[0] > 13 or len(cols) * 2 < cols[-1] + 1:
@@ -204,7 +207,8 @@ def _health_bars(hsv):
                 tail = bar[:, half + 5:half + 30]
                 if (cv2.inRange(tail, (103, 40, 40), (139, 180, 180)) > 0).mean() < 0.35:
                     continue
-            yield cx, bottom - 3, friendly, end / ENEMY_BAR_FULL
+            result = cx, bottom - 3, friendly, end / ENEMY_BAR_FULL
+            yield (*result, w) if detailed else result
             break
 
 
@@ -249,6 +253,7 @@ class Sight:
     def __init__(self, cfg, root):
         self.cfg = cfg
         self.name_path = root / cfg["own_name_template"]
+        self.enemy_offset = cfg["enemy_body_offset"]
         self.name = None
         if self.name_path.exists():
             self.name = _green(cv2.cvtColor(load_image(self.name_path), cv2.COLOR_BGR2HSV))
@@ -285,9 +290,10 @@ class Sight:
             self.learned[key] = self.learned.get(key, 0) + 1
             if self.learned[key] >= 5:
                 self.name = green[y:y + h, x:x + w].copy()
-                frame = cv2.cvtColor(hsv, cv2.COLOR_HSV2BGR)
-                save_image(self.name_path, frame[y:y + h, x:x + w])
-                log(f"Нашёл свой ник и сохранил шаблон {self.name_path.name}")
+                if self.name_path is not None:
+                    frame = cv2.cvtColor(hsv, cv2.COLOR_HSV2BGR)
+                    save_image(self.name_path, frame[y:y + h, x:x + w])
+                    log(f"Нашёл свой ник и сохранил шаблон {self.name_path.name}")
                 self.learned.clear()
             return cx, cy
         return None
@@ -313,8 +319,8 @@ class Sight:
 
     def _find_by_template(self, green):
         if self.last:
-            x0, y0 = max(self.last[0] - 250, 0), max(self.last[1] - 150, 0)
-            near = green[y0:self.last[1] + 150, x0:self.last[0] + 250]
+            x0, y0 = max(self.last[0] - 140, 0), max(self.last[1] - 90, 0)
+            near = green[y0:self.last[1] + 90, x0:self.last[0] + 140]
             if near.shape[0] > self.name.shape[0] and near.shape[1] > self.name.shape[1]:
                 pos = self._match(near, x0, y0)
                 if pos:
@@ -323,9 +329,20 @@ class Sight:
         self.last = self._match(green)
         return self.last
 
+    @staticmethod
+    def _caption(template, frame, hsv):
+        # У обоих белых заголовков больше 3000 светлых пикселей.
+        if template.region:
+            x, y, w, h = template.region
+            if cv2.countNonZero(cv2.inRange(hsv[y:h, x:w], (0, 0, 160), (180, 95, 255))) < 480:
+                template.score = 0.0
+                return False
+        return bool(template.find(frame))
+
     def look(self, frame):
         hsv = cv2.cvtColor(frame, cv2.COLOR_BGR2HSV)
-        view = View(ready=_ready_skills(hsv), respawn=bool(self.respawn_text.find(frame)), idle=bool(self.idle_text.find(frame)),
+        view = View(ready=_ready_skills(hsv), respawn=self._caption(self.respawn_text, frame, hsv),
+                    idle=self._caption(self.idle_text, frame, hsv),
                     markers=self._markers(hsv), mates_down=self._mates_down(hsv))
         s, v = self.cfg["min_sat"], self.cfg["min_val"]  # полоски яркие и насыщенные
         icon = self.lag_icon.find(frame)
@@ -347,13 +364,25 @@ class Sight:
             bar = hsv[own[1] + BAR_ROWS[0]:own[1] + BAR_ROWS[1], left:left + full + BAR_PAD + 5]
             if bar.size:
                 view.hp = _own_health(bar, full, s, v)
+                if view.hp is None:
+                    # Значок щита закрывает левый край, цифры — верх шкалы.
+                    lower = hsv[own[1]+28:own[1]+34, left:left+full+BAR_PAD]
+                    if lower.size:
+                        green_bar = cv2.inRange(lower, (41, 125, 150), (78, 255, 255))
+                        if np.count_nonzero(green_bar.any(axis=0)) >= .83 * full:
+                            view.hp = 1.
             # патроны: под полоской здоровья ряд из 3 делений, заряженные — оранжевые
             ammo = hsv[own[1] + AMMO_ROWS[0]:own[1] + AMMO_ROWS[1], left:left + full + BAR_PAD + 5]
             if ammo.size:
                 view.ammo = _ammo_count(ammo)
 
-        for cx, y, friendly, hp in _health_bars(hsv):
-            cy = y + self.cfg["enemy_body_offset"]
+        for cx, y, friendly, hp, width in _health_bars(hsv, detailed=True):
+            cy = y + (self.cfg["enemy_body_offset"] if friendly else self.enemy_offset)
+            if not friendly and width >= 38 and y + 166 < hsv.shape[0]:
+                # У большого робота основание примерно на 60 пикселей ниже обычного.
+                ring = hsv[y+131:y+166, max(0, cx-55):cx+55]
+                if cv2.countNonZero(cv2.inRange(ring, (0, 100, 175), (7, 255, 255))) >= 650:
+                    cy += 60
             if own and OWN_ZONE[0] <= cx - own[0] <= OWN_ZONE[2] and OWN_ZONE[1] <= y - own[1] <= OWN_ZONE[3]:
                 continue  # свои патроны или своя полоска здоровья, когда она красная
             if any(np.hypot(cx - p[0], cy - p[1]) < SAME_BAR for p in view.enemies + view.boxes + view.mates):
@@ -422,14 +451,15 @@ class Sight:
         # Убрать тонкие перемычки света между соседними кубами до склейки фрагментов.
         mask = cv2.morphologyEx(mask, cv2.MORPH_OPEN, np.ones((3, 3), np.uint8))
         mask = cv2.morphologyEx(mask, cv2.MORPH_CLOSE, np.ones((5, 5), np.uint8))
-        gas = cv2.inRange(hsv, (45, 70, 150), (65, 140, 255))
+        if cv2.countNonZero(mask) < 120:
+            return []
         _, _, stats, cent = cv2.connectedComponentsWithStats(mask)
         found = []
         for (x, y, w, h, area), (cx, cy) in zip(stats[1:], cent[1:]):
             if not (12 <= w <= 70 and 12 <= h <= 70 and 120 <= area <= 2500) or area / (w * h) < 0.45:
                 continue
             cx, cy = int(cx), int(cy)
-            cloud = gas[cy - 60:cy + 60, cx - 60:cx + 60].mean() / 255
+            cloud = cv2.inRange(hsv[cy - 60:cy + 60, cx - 60:cx + 60], (45, 70, 150), (65, 140, 255)).mean() / 255
             if cloud > 0.35:
                 continue
             if cv2.countNonZero(cv2.inRange(hsv[y:y + h, x:x + w], *BOLT_HSV)) < BOLT_MIN:

@@ -51,6 +51,8 @@ CLASSES = [
      "hint": "Боец твоей команды"},
     {"id": "enemy", "name": "Враг", "code": "Digit8", "key": "8", "tool": "box", "group": "fight", "color": "#ef4444",
      "hint": "Чужой боец"},
+    {"id": "projectile", "name": "Снаряд врага", "code": "KeyJ", "key": "J", "tool": "box", "group": "fight", "color": "#ff723f",
+     "hint": "Обведи яркое ядро летящего снаряда без следа. Нужны три разных кадра"},
     {"id": "crate", "name": "Ящик", "code": "Digit9", "key": "9", "tool": "box", "group": "fight", "color": "#eab308",
      "hint": "Ящик с кубом силы"},
     {"id": "cube", "name": "Куб силы", "code": "Digit0", "key": "0", "tool": "box", "group": "fight", "color": "#84cc16",

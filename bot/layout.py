@@ -123,7 +123,7 @@ HUD = _hud()
 def _spectrum(img, shape):
     pad = np.zeros(shape, np.float32)
     pad[:img.shape[0], :img.shape[1]] = img
-    return cv2.dft(pad, flags=cv2.DFT_COMPLEX_OUTPUT)
+    return cv2.dft(pad)  # вещественный вход, упакованный спектр CCS
 
 
 class _View:

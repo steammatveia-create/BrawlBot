@@ -11,7 +11,7 @@ import numpy as np
 import pydirectinput
 import win32api
 
-from . import ocr
+from . import ocr, review
 from .background import AndroidWindow, BackgroundError
 from .bluestacks import read_keys
 from .combat import Combat
@@ -155,6 +155,7 @@ class Bot:
         self.last_sample = 0.0
         self.last_shot = 0.0  # когда снимали бой для окна обучения
         self.matches = 0
+        self.pending_review = None
         self.menu = Menu(cfg["menu"], root, self.win, self.ctl, catalog(cfg).values())
         self.roster = Roster(root / "roster.json")
         self.tasks = Tasks(cfg, root, self.menu, self.combat, self.roster)
@@ -306,10 +307,23 @@ class Bot:
         finally:
             ctypes.windll.kernel32.SetThreadExecutionState(AWAKE_END)
             self.ctl.release_all()
+            self._finish_review()
             if self.background:
                 self.running = False
                 self.win.close()
             log(f"Бот остановлен. Матчей сыграно: {self.matches}")
+
+    def _finish_review(self, frame=None):
+        if self.pending_review is None:
+            return
+        folder, data = self.pending_review
+        if frame is not None:
+            try:
+                data["place"] = review.placement(frame, data["mode"])
+            except Exception as exc:
+                log(f"Не прочитал место — {exc}")
+        review.save(folder, data)
+        self.pending_review = None
 
     def tick(self):
         if not self.running:
@@ -335,7 +349,7 @@ class Bot:
             self.ctl.release_all()
             time.sleep(0.2)
             return
-        frame = self.win.grab()
+        captured_at, frame = self.win.snapshot() if self.background else (None, self.win.grab())
         if frame is None:
             time.sleep(0.5)
             return
@@ -346,9 +360,9 @@ class Bot:
 
         now = time.monotonic()
         if self.in_combat and now - self.last_detect < DETECT_EVERY and not _dialog_panel(frame):
-            self.combat.step(frame)
+            self.combat.step(frame, captured_at)
             self._sample(frame, now)
-            time.sleep(0.01)
+            time.sleep(0.003 if self.background else 0.01)
             return
         self.last_detect = now
         screen, pos = self._detect(frame)
@@ -362,6 +376,7 @@ class Bot:
                 return
             self.combat_seen = now
             if not self.in_combat:
+                self._finish_review()
                 self.in_combat = True
                 if self.interrupted_match:
                     self.interrupted_match = False
@@ -374,14 +389,19 @@ class Bot:
                 self.last_shot = now  # первые секунды — отсчёт и надпись на весь экран: снимать незачем
         elif self.in_combat and (screen or now - self.combat_seen > self.cfg["combat"]["exit_grace"]):
             self.in_combat = False
+            self.interrupted_match = bool(screen and screen.name in RECONNECT_DIALOGS)
+            self.ctl.release_all()
+            if not self.interrupted_match:
+                data = review.finish(self.combat, now)
+                if data:
+                    self.pending_review = (self.tasks.account or self.root, data)
             self.combat.stop()
             self.shown = (None, now)
-            self.interrupted_match = bool(screen and screen.name in RECONNECT_DIALOGS)
             log("Соединение с боем потеряно" if self.interrupted_match else "Бой закончился")
 
         if self.in_combat:
             self.unknown_since = now
-            self.combat.step(frame)
+            self.combat.step(frame, captured_at)
             self._sample(frame, now)
             time.sleep(0.01)
             return
@@ -390,6 +410,10 @@ class Bot:
             self.combat.apply_learned(self.learned.colors)
             log("Подхватил то, что выучил в окне обучения")
         name = screen.name if screen else "unknown"
+        if name in ("play_again", "results_exit"):
+            self._finish_review(frame)
+        elif name == "lobby":
+            self._finish_review()
         if screen:
             self.unknown_since = now
             self.waiting_login = False

@@ -9,7 +9,7 @@ import json
 import time
 from datetime import date, datetime
 
-from . import ocr
+from . import ocr, review
 from .account import Accounts, account_name
 from .log import log
 from .menu import doable
@@ -53,12 +53,15 @@ class Tasks:
         self.order = None         # заказ: поднять столько-то кубков; у каждого аккаунта свой, читается в лобби
         self.accounts = Accounts(root)
         self.account = None       # папка аккаунта, который сейчас в игре
+        self.batch_start = None
         self.mute_retry_at = 0.0
 
     # --- события из главного цикла ---
 
     def on_match_start(self):
         if self.since_select is not None:
+            if self.batch_start is None:
+                self.batch_start = time.monotonic()
             self.since_select += 1
         if self.order:
             self.order["matches"] += 1
@@ -125,6 +128,7 @@ class Tasks:
         self.mute_retry_at = 0.0
         self.roster = Roster(folder / "roster.json")
         self.stats = Stats(folder / "brawler_stats.json")
+        self.batch_start = None
         self.state_file = folder / "state.json"
         self.order_file = folder / "order.json"
         self.combat.sight.use_name(folder / "own_name.png")
@@ -173,6 +177,10 @@ class Tasks:
         self.matches_with_cur += played
         if before is not None and played:
             self.stats.add(self.cur["name"], now - before, played)
+            if self.batch_start is not None and self.account:
+                review.save(self.account, dict(name=self.cur["name"], gain=now - before,
+                                               elapsed=round(time.monotonic() - self.batch_start, 2)))
+            self.batch_start = None
             if self.order:
                 self.order["brawlers"][self.cur["name"]] = self.order["brawlers"].get(self.cur["name"], 0) + now - before
         if self.goal and now >= self.goal:
@@ -449,6 +457,7 @@ class Tasks:
 
     def _use(self, info):
         """Боец выбран: запомнить его и подобрать тактику под класс и особенности."""
+        self.batch_start = None
         if not info:
             return False
         self.cur = dict(info)
