@@ -118,6 +118,9 @@ class Menu:
         self.ctl = ctl
         self.tpl = {name: Template(root / t["template"], t.get("threshold", 0.8), t.get("region"))
                     for name, t in cfg["templates"].items()}
+        # Карточка разблокировки сдвигает заголовок «БОЙЦОВ» вправо.
+        if "list" in self.tpl:
+            self.tpl["list"].region = (110, 70, 970, 125)
         self.tank_label = _white(load_image(root / cfg["tank_label"]))
         self.social_title = Template(root / "templates/social_title.png", 0.80, (500, 60, 800, 120))
         self.names = {ocr.normalize(n): clean_name(n) for n in names}
@@ -310,7 +313,22 @@ class Menu:
             return False
         pos = self.locate("brawlers", frame) if "brawlers" in self.tpl else None
         self.ctl.click(*(pos or self.cfg["brawlers_button"]))
-        return bool(self.wait_for("list", 6))
+        return bool(self.wait_for("list", 6) and self._align_list())
+
+    def _align_list(self):
+        for attempt in range(3):
+            header = self.locate("list", self.win.grab())
+            if not header:
+                return None
+            if header[0] <= 450:
+                return header
+            if attempt == 2:
+                return None
+            # Двигаем сетку портретов, не касаясь цены разблокировки.
+            distance = min(395, round((header[0] - 270) * 0.76))
+            log("Пролистываю карточку разблокировки до первых бойцов")
+            self.ctl.drag(1040, 380, 1040 - distance, 380)
+            time.sleep(0.85)
 
     def _inspect_card(self, index, name, wanted=None):
         """Сверить список и страницу до нажатия «Выбрать». У закрытых бойцов эту кнопку не нажимаем."""
@@ -439,9 +457,8 @@ class Menu:
             time.sleep(0.7)  # дождаться перестановки карточек под уже сменившимся заголовком
         # При возврате игра иногда сохраняет прокрутку. В начале списка заголовок отступает от края.
         for attempt in range(4):
-            frame = self.win.grab()
-            header = self.locate("list", frame)
-            if not header or self.locate("search_clear", frame):
+            header = self._align_list()
+            if not header or self.locate("search_clear", self.win.grab()):
                 return False
             if header[0] > 230:
                 return True
