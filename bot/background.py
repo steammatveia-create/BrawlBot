@@ -26,6 +26,14 @@ class BackgroundError(RuntimeError):
     """Безопасно остановить фоновый режим. Не переключаться на управление Windows."""
 
 
+class LinkLost(BackgroundError):
+    """Временный сбой ADB или scrcpy."""
+
+
+class StaleFrame(LinkLost):
+    """Декодер работает, но последний кадр устарел."""
+
+
 def endpoint(instance):
     path = _data_dir() / "bluestacks.conf"
     text = path.read_text(encoding="utf-8", errors="replace")
@@ -109,11 +117,12 @@ class AndroidWindow(GameWindow):
                 except OSError:
                     time.sleep(0.1)
             if not self.video or _read(self.video, 1) != b"\0":
-                raise BackgroundError("Не запустился канал scrcpy в BlueStacks.")
+                raise LinkLost("Не запустился канал scrcpy в BlueStacks.")
             self.control = _stream(self.serial, service)
             codec, self.width, self.height = struct.unpack(">4sII", _read(self.video, 12))
             if codec != b"h264" or not 1.74 < self.width / max(self.height, 1) < 1.81:
                 raise BackgroundError("Для фонового режима выбери в BlueStacks горизонтальный экран 16:9.")
+            self.video.settimeout(10)
             self.reader = threading.Thread(target=self._decode, daemon=True)
             self.reader.start()
             self.ready.wait(6)
@@ -121,7 +130,7 @@ class AndroidWindow(GameWindow):
         except BackgroundError:
             raise
         except (OSError, RuntimeError, subprocess.SubprocessError) as exc:
-            raise BackgroundError(f"Запусти BlueStacks с Brawl Stars. {ADB_HELP} ({exc})") from exc
+            raise LinkLost(f"Запусти BlueStacks с Brawl Stars. {ADB_HELP} ({exc})") from exc
 
     def _decode(self):
         try:
@@ -147,7 +156,7 @@ class AndroidWindow(GameWindow):
                     self.ready.set()
                 header = b""
         except Exception as exc:
-            self.error = str(exc)
+            self.error = str(exc) or type(exc).__name__
             self.ready.set()
 
     def check_game(self):
@@ -158,9 +167,9 @@ class AndroidWindow(GameWindow):
             with _stream(self.serial, "shell:dumpsys window windows | grep mCurrentFocus") as sock:
                 focus = b"".join(iter(lambda: sock.recv(4096), b""))
         except OSError as exc:
-            raise BackgroundError(f"Потеряно подключение к BlueStacks. {ADB_HELP}") from exc
+            raise LinkLost(f"Потеряно подключение к BlueStacks. {ADB_HELP}") from exc
         if GAME not in focus:
-            raise BackgroundError("Открой Brawl Stars в BlueStacks. Ввод в другое приложение отключён.")
+            raise LinkLost("Открой Brawl Stars в BlueStacks. Ввод в другое приложение отключён.")
         self.focus_checked = now
 
     def grab_check(self):
@@ -172,8 +181,10 @@ class AndroidWindow(GameWindow):
     def snapshot(self):
         self.check_game()
         snap = self.latest
-        if self.error or not snap or time.monotonic() - snap[0] > 2:
-            raise BackgroundError("Кадры BlueStacks не обновляются. " + (self.error or ""))
+        if self.error or not snap:
+            raise LinkLost("Нет видеопотока BlueStacks. " + (self.error or ""))
+        if time.monotonic() - snap[0] > 2:
+            raise StaleFrame("Кадры BlueStacks не обновляются.")
         return snap
 
     def is_foreground(self):
@@ -190,7 +201,7 @@ class AndroidWindow(GameWindow):
         try:
             self.control.sendall(packet)
         except OSError as exc:
-            raise BackgroundError("Канал управления BlueStacks закрыт.") from exc
+            raise LinkLost("Канал управления BlueStacks закрыт.") from exc
 
     def close(self):
         self.stopping.set()

@@ -12,7 +12,7 @@ import pydirectinput
 import win32api
 
 from . import ocr, review
-from .background import AndroidWindow, BackgroundError
+from .background import AndroidWindow, BackgroundError, LinkLost, StaleFrame
 from .bluestacks import read_keys
 from .combat import Combat
 from .controls import BotStopped, Controls
@@ -115,6 +115,10 @@ class Screen:
         self.wait_first = cfg.get("wait_first", 0)  # action: click — нажать, только если экран держится столько секунд
         template = GiftTemplate if self.name == "holiday_gift" else Template
         self.template = template(root / cfg["template"], cfg.get("threshold", 0.8), cfg.get("region"))
+
+
+class LowMemory(BackgroundError):
+    """Дождаться освобождения памяти без перезапуска эмулятора."""
 
 
 class Bot:
@@ -261,19 +265,82 @@ class Bot:
             reason = f"BlueStacks работает уже {hours} ч"
         if reason:
             if self.background:
-                raise BackgroundError(reason)
+                raise LowMemory(reason)
             log(f"{reason}. Больше всего заняли: {top_processes()}")
             self.ctl.release_all()
             self.in_combat = False
             self.launcher.restart(reason, self._should_stop)
             self.bluestacks_since = self.unknown_since = time.monotonic()
 
+    def _wait_retry(self, seconds, deadline):
+        until = min(deadline, time.monotonic() + seconds)
+        while self.running:
+            now = time.monotonic()
+            if now >= deadline:
+                return False
+            if now >= until:
+                return True
+            time.sleep(min(0.2, until - now))
+        return False
+
+    def _recover(self, error, deadline):
+        self.ctl.release_all()
+        self.tap_unknown_until = 0
+        log(f"Автопауза. {error}")
+        if isinstance(error, LowMemory):
+            m = self.cfg["memory"]
+            while self._wait_retry(5, deadline):
+                ram, total = system_free()
+                if ram >= 0.5 and total >= max(m["min_free_gb"], m["critical_free_gb"]):
+                    break
+            else:
+                return False
+        # После двух секунд без кадров ввод уже запрещён. До десяти
+        # секунд от последнего кадра даём декодеру восстановиться самому.
+        delay = 1
+        while self.running and time.monotonic() < deadline:
+            try:
+                if isinstance(error, LinkLost) and not isinstance(error, StaleFrame):
+                    self.win.close()
+                    w = self.cfg["window"]
+                    self.win = AndroidWindow(w["title"], w["render_child"])
+                    self.ctl.win = self.menu.win = self.launcher.win = self.win
+                    if not self._wait_retry(delay, deadline):
+                        return False
+                    self.win.start(self.launcher)
+                self.win.snapshot()
+                break
+            except StaleFrame as exc:
+                if time.monotonic() - self.win.latest[0] < 10:
+                    error = exc
+                    if not self._wait_retry(0.2, deadline):
+                        return False
+                else:
+                    error = LinkLost(str(exc))
+            except LinkLost as exc:
+                error = exc
+                delay = min(30, delay * 2)
+                log(f"{exc} Повтор через {delay} с.")
+        else:
+            return False
+        now = time.monotonic()
+        self.last_detect = self.mem_checked = -float("inf")
+        self.shown = (None, now)
+        self.unknown_since = now
+        log("Свежий кадр Brawl Stars получен. Автопауза снята.")
+        return True
+
     def run(self, minutes=0):
         threading.Thread(target=self._watch_keys, daemon=True).start()
         ctypes.windll.kernel32.SetThreadExecutionState(AWAKE_RUN)
         try:
+            deadline = time.monotonic() + minutes * 60 if minutes else float("inf")
             if self.background:
-                self.win.start(self.launcher)
+                try:
+                    self.win.start(self.launcher)
+                except LinkLost as exc:
+                    if not self._recover(exc, deadline):
+                        return
                 log("Фоновый режим подключён. Можно пользоваться компьютером.")
             elif self.cfg["launch"]["auto"] and not self.dry:
                 if not self.launcher.ensure_window(should_stop=self._should_stop):
@@ -288,10 +355,12 @@ class Bot:
             mode = " в режиме проверки (ничего не нажимаю)" if self.dry else ""
             log(f"Бот запущен{mode}. Задача: {self.cfg['task']}, режим: {self.cfg['game_mode']}. "
                 f"{hk['pause'].upper()} — пауза, F9 или F10 — выход (или запусти «СТОП.bat»)")
-            deadline = time.monotonic() + minutes * 60 if minutes else float("inf")
             while self.running and time.monotonic() < deadline:
                 try:
                     self.tick()
+                except (LinkLost, LowMemory) as exc:
+                    if not self._recover(exc, deadline):
+                        break
                 except ConnectionLost:
                     self.ctl.release_all()
                     self.tap_unknown_until = 0
