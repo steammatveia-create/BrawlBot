@@ -259,7 +259,7 @@ class Bot:
             self.running = False
         elif total < m["critical_free_gb"] or ram < 0.5:
             reason = f"Памяти почти нет: {total:.1f} ГБ"
-        elif not self.in_combat and not self.waiting_login and total < m["min_free_gb"]:
+        elif not self.background and not self.in_combat and not self.waiting_login and total < m["min_free_gb"]:
             reason = f"Памяти мало: {total:.1f} ГБ"
         elif not self.in_combat and not self.waiting_login and hours and now - self.bluestacks_since > hours * 3600:
             reason = f"BlueStacks работает уже {hours} ч"
@@ -291,7 +291,7 @@ class Bot:
             m = self.cfg["memory"]
             while self._wait_retry(5, deadline):
                 ram, total = system_free()
-                if ram >= 0.5 and total >= max(m["min_free_gb"], m["critical_free_gb"]):
+                if ram >= 0.5 and total >= m["critical_free_gb"]:
                     break
             else:
                 return False

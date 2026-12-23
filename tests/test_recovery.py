@@ -32,7 +32,7 @@ class RecoveryTests(unittest.TestCase):
     def test_memory_waits_for_both_limits_and_preserves_manual_pause(self):
         b = self.bot
         self.enter_patch("bot.bot.process_gb", return_value=0.4)
-        self.enter_patch("bot.bot.system_free", side_effect=[(5, 5.7), (0.3, 7), (4, 5), (4, 6)])
+        self.enter_patch("bot.bot.system_free", side_effect=[(5, 2.9), (0.3, 7), (4, 2), (4, 3.1)])
         with self.assertRaises(LowMemory) as caught:
             b._check_memory(self.now)
         self.assertTrue(b._recover(caught.exception, 130))
@@ -41,6 +41,13 @@ class RecoveryTests(unittest.TestCase):
         b.ctl.release_all.assert_called_once()
         b.win.snapshot.assert_called_once()
         b.launcher.restart.assert_not_called()
+
+    def test_background_runs_below_soft_limit(self):
+        self.enter_patch("bot.bot.process_gb", return_value=0.3)
+        self.enter_patch("bot.bot.system_free", return_value=(4.8, 5.6))
+        self.bot._check_memory(self.now)
+        self.assertTrue(self.bot.running)
+        self.bot.launcher.restart.assert_not_called()
 
     def test_short_stall_keeps_stream(self):
         b = self.bot
