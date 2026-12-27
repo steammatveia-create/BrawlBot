@@ -9,7 +9,8 @@ import time
 import traceback
 from pathlib import Path
 
-from bot.account import account_name, current_dir
+from bot.account import Accounts, account_name, account_tag, current_dir
+from bot import player
 from bot.ocr import normalize
 from bot.bot import Bot
 from bot.config import ROOT, load_config, set_background
@@ -46,12 +47,19 @@ def header(cfg, settings):
 def stats(roster, cfg, interactive=True):
     if interactive:
         clear()
+    tag = account_tag(roster.path.parent)
+    if player.TAG.fullmatch(tag):
+        print(f"Профиль {tag}   https://brawlstats.net/player/{tag[1:]}")
     performance = Stats(roster.path.with_name("brawler_stats.json"))
     brawlers = roster.recognized(cfg)
     steps = plan_steps(cfg)
     hidden = len(roster.brawlers) + len(roster.unreadable) - len(brawlers)
     if hidden:
         print(f"Пропущено старых записей с неясным именем и дублей — {hidden}. История сохранена.")
+    if roster.web_count and len(brawlers) < roster.web_count:
+        print(f"На сайте точные данные для {len(brawlers)} из {roster.web_count} бойцов. Остальных не учитываю в списке.")
+    if roster.web_total is not None:
+        print(f"Всего на аккаунте по последней сверке BrawlStats — {roster.web_total}")
     if not brawlers:
         print("Пока пусто: бойцы попадают сюда сами, когда бот ими играет.")
         if interactive:
@@ -87,7 +95,7 @@ def choose_brawlers(roster, cfg):
     known = catalog(cfg)
     numbered = [b["name"] for b in brawlers]
     if brawlers:
-        print("\nБойцы (по возрастанию кубков):")
+        print("\nБойцы по возрастанию кубков, включая праймы:")
         for i, b in enumerate(brawlers, 1):
             print(f"  {i:>3}. {b['name']:<16} {total(b):>5}", end="\n" if i % 3 == 0 else "")
         print()
@@ -229,7 +237,51 @@ def clean_old_temp():
         shutil.rmtree(folder, ignore_errors=True)
 
 
+def sync_profile(cfg):
+    """Обновить список из открытого лобби, не меняя задание и не запуская матч."""
+    from bot.background import AndroidWindow
+    from bot.controls import Controls
+    from bot.launcher import Launcher
+    from bot.menu import Menu
+    from bot.screen import GameWindow
+    from bot.touch import TouchControls
+    background = cfg.get("background", False)
+    window, inputs = (AndroidWindow, TouchControls) if background else (GameWindow, Controls)
+    win = window(cfg["window"]["title"], cfg["window"]["render_child"])
+    ctl = inputs(win, cfg["keys"])
+    try:
+        if background:
+            win.start(Launcher(cfg["launch"], win))
+        else:
+            win.find()
+            win.activate()
+        menu = Menu(cfg["menu"], ROOT, win, ctl, catalog(cfg).values())
+        profile = player.identify(menu)
+        if not profile:
+            print("Не удалось прочитать профиль. Открой лобби Brawl Stars.")
+            return None
+        folder = Accounts(ROOT).open(win.grab, profile[0])
+        if not folder:
+            return None
+        roster = Roster(folder / "roster.json")
+        sync = player.Sync()
+        rows = sync.fetch(*profile)
+        if not rows:
+            return None
+        roster.sync(rows, sync.count, profile[1])
+        print(f"BrawlStats · {account_name(folder)} · {profile[0]} · получено {len(rows)} из {sync.count} бойцов")
+        return roster
+    except (RuntimeError, OSError) as exc:
+        print(f"Не удалось обновить профиль: {exc}")
+        return None
+    finally:
+        if background:
+            win.close()
+
+
 def main():
+    if "--sync-profile" in sys.argv:
+        raise SystemExit(0 if sync_profile(load_config()) else 1)
     if "--practice-piper" in sys.argv:
         from bot.practice import practice
         raise SystemExit(0 if practice() else 1)
@@ -327,6 +379,7 @@ def main():
         print(" 11. Графический пульт и разбор боёв")
         print(" 12. Разобрать видеозапись и добавить кадры в обучение")
         print(" 13. Проверить Пайпер на открытой тренировочной площадке (45 с, ADB)")
+        print(" 14. Сверить профиль и кубки с BrawlStats без боя")
         print("  0. Выход")
         choice = ask("\nВыбор: ", "0")  # ввод закрыт (запуск из скрипта) — выйти, а не крутить меню
         if choice == "1":
@@ -334,6 +387,11 @@ def main():
         elif choice == "2":
             run_bot(cfg, settings, "quests")
         elif choice == "3":
+            if cfg.get("player_sync", True):
+                roster = sync_profile(cfg)
+                if roster is None:
+                    ask("Не удалось обновить список. Enter — назад")
+                    continue
             names = choose_brawlers(roster, cfg)
             if not names:
                 continue
@@ -341,6 +399,7 @@ def main():
             then = ask("Когда все готовы: 1 — качать по плану, 2 — квесты, 3 — остановиться [3]: ", "3")
             run_bot(cfg, settings, "push", push={
                 "brawlers": names, "target": target,
+                "player_tag": account_tag(roster.path.parent) if cfg.get("player_sync", True) else None,
                 "then": {"1": "trophies", "2": "quests"}.get(then, "stop")})
         elif choice == "4":
             stats(roster, cfg)
@@ -370,6 +429,12 @@ def main():
         elif choice == "11":
             from bot.panel import main as show_panel
             show_panel()
+        elif choice == "14":
+            current = sync_profile(cfg)
+            if current:
+                stats(current, cfg)
+            else:
+                ask("Enter — в меню")
         elif choice == "13":
             from bot.practice import practice
             practice()

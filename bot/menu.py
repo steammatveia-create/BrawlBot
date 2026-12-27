@@ -31,8 +31,8 @@ ACCOUNT_DIGITS = (270, 22, 370, 60)  # только цифры, без знач�
 THIN_DIGIT = 10      # единица уже этого, остальные цифры шире
 QUEST_SKIP = ("РАНГОВ", "КОМАНД", "ДРУЗ", "КЛУБ")  # квесты, которые бот выполнить не может
 MODE_TABS = (0, 650, 1280, 720)  # вкладки внизу экрана выбора режима
-MODE_PAGES = 10  # страховка от зацикливания в анимированной ленте
-MODE_BUDGET = 25  # секунды на один проход
+MODE_PAGES = 4  # первая страница и не более трёх коротких свайпов
+MODE_BUDGET = 12
 CLIPBOARD_SYNC = 3.0  # столько секунд BlueStacks получает новый буфер обмена: сразу вставляется старый текст
 SELECT_LABEL = (60, 625, 310, 695)
 
@@ -124,6 +124,7 @@ class Menu:
         self.tank_label = _white(load_image(root / cfg["tank_label"]))
         self.social_title = Template(root / "templates/social_title.png", 0.80, (500, 60, 800, 120))
         self.names = {ocr.normalize(n): clean_name(n) for n in names}
+        self.site_rows = {}
         self.current = None  # имя выбранного бойца, если его выбирал бот
         self.locked = set()
 
@@ -185,9 +186,9 @@ class Menu:
             self.ctl.press("esc")
         return bool(self.wait_for("lobby", 3))
 
-    def card_info(self, frame):
+    def card_info(self, frame, points=None):
         """Страница бойца -> dict (имя, класс, прайм, кубки) или None."""
-        info = read_card(frame)
+        info = read_card(frame, points) if points else read_card(frame)
         if info and self._card_key(info["name"]) not in self.names:
             # На светлом фоне за плашкой OCR иногда дописывает символ справа.
             # Перечитываем только имя. Два независимых масштаба должны совпасть.
@@ -341,6 +342,9 @@ class Menu:
             log(f"Карточки сместились, ждал «{name}», вижу «{actual}»")
             return None
         badge = _grid_prestige(frame, target)
+        points = self.site_rows.get(self._card_key(actual))
+        if self.site_rows and not points:
+            return None
         self.ctl.click(*target)
         self.wait_for("select", 3)
         for _ in range(3):
@@ -354,12 +358,12 @@ class Menu:
                     self.locked.add(ocr.normalize(wanted or name))
                 log(f"«{name}» недоступен или нет кнопки выбора, пропускаю")
                 return None
-            info = self.card_info(page)
-            if not info or (badge is not None and badge != info["prestige"]):
+            info = self.card_info(page, points) if points else self.card_info(page)
+            if not info or (not points and badge is not None and badge != info["prestige"]):
                 time.sleep(0.35)
                 continue
             confirmed = self._identity(actual, info["name"], wanted)
-            if not confirmed:
+            if not confirmed or (points and ocr.normalize(confirmed) != ocr.normalize(points["name"])):
                 log(f"Имя не подтверждено. В списке «{actual}», на странице «{info['name']}»")
                 return None
             return dict(info, name=confirmed, verified=True)
@@ -410,11 +414,12 @@ class Menu:
         if not info:
             return None
         page = self.win.grab()
-        fresh = self.card_info(page)
+        points = self.site_rows.get(ocr.normalize(info["name"]))
+        fresh = self.card_info(page, points) if points else self.card_info(page)
         if not fresh:
             time.sleep(0.35)
             page = self.win.grab()
-            fresh = self.card_info(page)
+            fresh = self.card_info(page, points) if points else self.card_info(page)
         pos = self.locate("select", page)
         if not fresh or total(info) != total(fresh) or not self._identity(info["name"], fresh["name"]):
             log("Карточка изменилась перед выбором, проверю список заново")
@@ -426,7 +431,7 @@ class Menu:
                 return None
         elif page is None or not _already_selected(page) or not self.home():
             return None
-        shown = self.lobby_trophies()
+        shown = None if points else self.lobby_trophies()
         if shown is not None and shown != info["trophies"]:
             time.sleep(0.6)
             if self.lobby_trophies() != info["trophies"]:
@@ -585,14 +590,29 @@ class Menu:
 
     # --- режим ---
 
+    def _mode_confirmed(self, variant, timeout):
+        end = time.monotonic() + timeout
+        while time.monotonic() < end:
+            self.ctl._check_gate()
+            frame = self.win.grab()
+            if self.locate("lobby", frame):
+                for reader in (ocr.read, ocr.read_white):
+                    text = ocr.normalize(" ".join(l.text for l in reader(frame, MODE_LABEL)))
+                    if SHOWDOWN[variant] in text and "СТОЛКНОВ" in text:
+                        return True
+            time.sleep(0.2)
+        return False
+
     def ensure_mode(self, variant):
         """Убедиться, что в лобби выбран нужный вариант Столкновения (solo / duo / trio)."""
         label = SHOWDOWN[variant]
-        if self.find_text(label, MODE_LABEL, timeout=1.0):
+        if self._mode_confirmed(variant, 1):
             return True
+        if not self.locate("lobby", self.win.grab()):
+            return False
         log(f"Выбираю режим: {label.capitalize()} столкновение")
         self.ctl.click(*self.cfg["mode_button"])
-        if not self.click_text("С ТРОФЕЯМИ", (0, 650, 1280, 720), timeout=5):
+        if not self.click_text("С ТРОФЕЯМИ", MODE_TABS, timeout=5, wait=0.8):
             self.home()
             return False
         if not self._click_showdown_card():
@@ -604,31 +624,78 @@ class Menu:
             log("Не нашёл кнопку варианта Столкновения")
             self.home()
             return False
+        time.sleep(0.3)
+        pos = self.locate(f"showdown_{variant}", self.win.grab())
+        if not pos:
+            self.home()
+            return False
         self.ctl.click(*pos)
-        time.sleep(2.5)
-        ok = bool(self.wait_for("lobby", 6)) and bool(self.find_text(label, MODE_LABEL, timeout=2))
+        time.sleep(0.6)
+        ok = self._mode_confirmed(variant, 6)
         if not ok:
+            log(f"Лобби не подтвердило режим {variant}")
             self.home()
         return ok
+
+    @staticmethod
+    def _showdown_pos(frame):
+        if frame is None:
+            return None
+        for reader, region, scale in ((ocr.read_white, (0, 280, 1280, 365), 2),
+                                      (ocr.read, (0, 140, 1280, 640), 1)):
+            for line in reader(frame, region, scale=scale):
+                title = ocr.normalize(line.text)
+                if 85 < line.x < 1195 and title in ("СТОЛКНОВЕНИЕ", "СТОЛКНОВЕНИЕ3Х3"):
+                    return line.x, line.y
+        return None
+
+    @staticmethod
+    def _covered_mode(frame):
+        # У высоких карт надпись посередине, у парных — сверху и снизу.
+        for line in ocr.read(frame, (0, 340, 1280, 440)):
+            if ocr.normalize(line.text) == "НОВИНКА" and 95 < line.x < 1185:
+                return line.x, line.y
+        return None
 
     def _click_showdown_card(self):
         """Нажать карточку «Столкновение» во вкладке. Искать по надписи: её место меняется, когда в игре
         появляются новые события (например, «Мегабосс» встал первым и сдвинул её вправо)."""
         previous = None
         for page in range(4):
-            frame = self._mode_frame()
+            for attempt in range(4):
+                frame = self._mode_frame()
+                pos = self._showdown_pos(frame)
+                if pos:
+                    self.ctl.click(*pos)
+                    return True
+                if frame is not None and attempt >= 1:
+                    break
+                time.sleep(0.25)
             if frame is None:
                 return False
-            for line in ocr.read(frame, (0, 140, 1280, 640)):
-                if ocr.normalize(line.text) == ocr.normalize("СТОЛКНОВЕНИЕ"):
-                    self.ctl.click(line.x, line.y)
-                    return True
+            opened = set()
+            for _ in range(3):
+                cover = self._covered_mode(frame)
+                if not cover or any(abs(x - cover[0]) < 60 for x in opened):
+                    break
+                opened.add(cover[0])
+                log("Открываю высокую карточку «НОВИНКА!» и проверяю название режима")
+                self.ctl.click(*cover)
+                for delay in (0.45, 0.4, 0.6):
+                    time.sleep(delay)
+                    frame = self._mode_frame()
+                    if frame is None:
+                        return False
+                    pos = self._showdown_pos(frame)
+                    if pos:
+                        self.ctl.click(*pos)
+                        return True
             strip = _mode_strip(frame)
             if page == 3 or _end_of_modes(frame) or (previous is not None and _same_strip(previous, strip)):
                 break
             previous = strip
-            self.ctl.drag(1100, 560, 500, 560, steps=10)
-            time.sleep(0.35)
+            self.ctl.drag(1100, 560, 680, 560, steps=20)
+            time.sleep(0.5)
         return False
 
     # --- квесты ---
@@ -655,6 +722,12 @@ class Menu:
 
     # --- бесплатное ---
 
+    def has_new_modes(self):
+        frame = self.win.grab()
+        return bool(self.locate("lobby", frame) and any(
+            ocr.normalize(line.text) == "НОВИНКА"
+            for line in ocr.read(frame, (780, 610, 955, 709), scale=2)))
+
     def collect_free(self):
         """Карточки «НОВИНКА!» в выборе режима: открыть — дают кредиты. В магазин бот не заходит."""
         log("Собираю кредиты за «НОВИНКА!» в режимах")
@@ -678,21 +751,26 @@ class Menu:
         if not self.home():
             return
         self.ctl.click(*self.cfg["mode_button"])
-        # Все вкладки — якоря в одной ленте. Начинаем слева один раз.
-        if not self.click_text("ОСОБЫЕ", MODE_TABS, timeout=4, wait=0.8):
-            return
+        # Начинаем с видимых карточек, без прыжка к началу ленты.
+        time.sleep(0.75)
         deadline = time.monotonic() + MODE_BUDGET
         previous = None
         frame = self._mode_frame()
         for page in range(MODE_PAGES):
             if frame is None or time.monotonic() >= deadline:
                 return
-            if previous is not None and _same_strip(previous, _mode_strip(frame)):
-                break
+            stopped = previous is not None and _same_strip(previous, _mode_strip(frame))
+            pos = self.locate("new_mode", frame)
             for _ in range(8):
-                pos = self.locate("new_mode", frame)
                 if not pos:
-                    break
+                    # Карточки могут дорисоваться уже после остановки ленты.
+                    time.sleep(0.2)
+                    frame = self._mode_frame()
+                    if frame is None:
+                        return
+                    pos = self.locate("new_mode", frame)
+                    if not pos:
+                        break
                 if time.monotonic() >= deadline:
                     return
                 log("Открываю «НОВИНКА!» в режимах")
@@ -707,13 +785,14 @@ class Menu:
                     if not nxt or abs(nxt[0]-pos[0]) > 50 or abs(nxt[1]-pos[1]) > 50:
                         break
                 else:
-                    log("Карточка не открылась, пропускаю страницу")
-                    break
-            if page + 1 == MODE_PAGES or time.monotonic() >= deadline or _end_of_modes(frame):
+                    log("Карточка не открылась, возвращаюсь в лобби")
+                    return
+                pos = nxt
+            if stopped or page + 1 == MODE_PAGES or time.monotonic() >= deadline or _end_of_modes(frame):
                 return
             previous = _mode_strip(frame)
-            self.ctl.drag(1100, 560, 300, 560, steps=10)
-            time.sleep(0.35)
+            self.ctl.drag(1100, 560, 680, 560, steps=20)
+            time.sleep(0.5)
             frame = self._mode_frame()
 
     # --- приглашения ---

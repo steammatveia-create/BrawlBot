@@ -490,6 +490,9 @@ class Bot:
             self.shown = (name, now)
             if screen and screen.save_to:
                 save_image(self._file(screen.save_to, "png"), frame)
+        elif name == "lobby" and now < self.tasks.retry_at:
+            # Ожидание повторной сверки профиля не считается зависанием.
+            self.shown = (name, now)
         elif now - self.shown[1] > self.cfg["stuck_after"] and not self.waiting_login:  # окно входа не снимаем: там почта
             # Бот застрял: сохраняем кадр, чтобы потом сделать шаблон кнопки, которая уводит с этого экрана
             path = self._file(self.cfg["unknown_dir"], "png", prefix=f"{name}_")

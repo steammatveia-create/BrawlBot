@@ -9,7 +9,7 @@ import json
 import time
 from datetime import date, datetime
 
-from . import ocr, review
+from . import ocr, player, review
 from .account import Accounts, account_name
 from .log import log
 from .menu import doable
@@ -53,6 +53,12 @@ class Tasks:
         self.order = None         # заказ: поднять столько-то кубков; у каждого аккаунта свой, читается в лобби
         self.accounts = Accounts(root)
         self.account = None       # папка аккаунта, который сейчас в игре
+        self.sync = player.Sync()
+        self.site_rows = {}
+        self.profile_fails = 0
+        self.retry_at = 0.0
+        self.site_fails = 0
+        self.rewards_pending = False
         self.batch_start = None
         self.mute_retry_at = 0.0
 
@@ -60,6 +66,7 @@ class Tasks:
 
     def on_match_start(self):
         if self.since_select is not None:
+            self.rewards_pending = True
             if self.batch_start is None:
                 self.batch_start = time.monotonic()
             self.since_select += 1
@@ -86,7 +93,23 @@ class Tasks:
         """В лобби перед «Играть»: награды, приглашения, режим, боец.
         «play» — можно играть, «retry» — режим не выбрался, попробовать снова, «stop» — бота пора остановить.
         В другом режиме бот не играет никогда: не подтвердился нужный — «Играть» не нажимается."""
-        self._bind_account()
+        if time.monotonic() < self.retry_at:
+            time.sleep(0.25)
+            return "retry"
+        if self._bind_account() is False:
+            self.profile_fails += 1
+            delays = (5, 10, 20, 40, 60)
+            delay = delays[min(self.profile_fails, len(delays)) - 1]
+            self.retry_at = time.monotonic() + delay
+            log(f"Профиль не подтверждён. Повтор через {delay} с. Бой не запускаю.")
+            return "retry"
+        if self.profile_fails and not self.stop:
+            log("Профиль снова подтверждён.")
+        self.profile_fails = 0
+        if self.stop:
+            return "stop"
+        if self.retry_at > time.monotonic():
+            return "retry"
         self._daily()
         variant = self.cfg["game_mode"]
         if not self.menu.ensure_mode(variant):
@@ -121,9 +144,41 @@ class Tasks:
 
     def _bind_account(self):
         """В лобби: чей это аккаунт. Другой аккаунт — другие бойцы, статистика, заказ, отметки и ник над бойцом."""
-        folder = self.accounts.open(self.menu.win.grab)
-        if folder is None or folder == self.account:
+        self.site_rows = self.menu.site_rows = {}
+        profile = None
+        if self.cfg.get("player_sync", True):
+            profile = player.identify(self.menu)
+            if not profile:
+                return False
+            expected = self.cfg.get("push", {}).get("player_tag") if self.task == "push" else None
+            if expected and profile[0] != expected:
+                log("Аккаунт сменился после выбора бойцов. Выбери цель заново.")
+                self.stop = True
+                return True
+        folder = self.accounts.open(self.menu.win.grab, profile[0] if profile else None)
+        if folder is None:
+            return False
+        if folder != self.account:
+            self._switch_account(folder)
+        if profile:
+            rows = self.sync.fetch(*profile)
+            if rows:
+                self.roster.sync(rows, self.sync.count, profile[1])
+                self.site_rows = self.menu.site_rows = rows
+                self.menu.names.update({k: r["name"] for k, r in rows.items()})
+            if self.task == "push" and (not rows or (self.cur and ocr.normalize(self.cur["name"]) not in rows)):
+                self.site_fails += 1
+                delay = 35 if self.site_fails < 3 else 120
+                self.retry_at = time.monotonic() + delay
+                log(f"Нет свежих кубков BrawlStats. Повтор через {delay} с. Бой не запускаю.")
+            else:
+                self.retry_at = self.site_fails = 0
+        return True
+
+    def _switch_account(self, folder):
+        if folder == self.account:
             return
+        self.rewards_pending = False
         self.account = folder
         self.mute_retry_at = 0.0
         self.roster = Roster(folder / "roster.json")
@@ -154,13 +209,18 @@ class Tasks:
         if not self.cur:  # бойца выбрать не вышло (например, пропала связь) — попробовать снова
             self.since_select = None
             return
-        shown = self.menu.lobby_trophies()
+        row = self.site_rows.get(ocr.normalize(self.cur["name"]))
+        shown = row["trophies"] if row else self.menu.lobby_trophies()
         if shown is None:
             self.misreads += 1
             if self.misreads >= MAX_MISREADS:
                 self.since_select = None
             return
-        prestige = self._prestige_at(shown)
+        if row:
+            plausible = self.cur["trophies"] is None or abs(total(row) - total(self.cur)) <= MAX_PER_MATCH * self.unread
+            prestige = row["prestige"] if plausible else None
+        else:
+            prestige = self._prestige_at(shown)
         if prestige is None:
             self.misreads += 1
             log(f"{self.cur['name']}: в лобби прочиталось {shown}, но было {total(self.cur)}, "
@@ -284,6 +344,8 @@ class Tasks:
         """Кубки аккаунта. В лобби они обновляются не сразу: сразу после боя там ещё прошлое число. Поэтому первое число берём
         с паузой, а дальше ждём, пока рост аккаунта догонит рост бойцов: кубки бойца на экране уже свежие."""
         o = self.order
+        if self.site_rows:
+            return self.roster.web_total
         if o["start"] is None:
             time.sleep(ORDER_SETTLE)
             return self.menu.account_trophies()
@@ -365,6 +427,11 @@ class Tasks:
         """Нечитаемая карточка не означает ноль кубков. Сначала проверяем лобби и список аккаунта."""
         if not info or not info.get("name"):
             return False
+        if self.site_rows:
+            row = self.site_rows.get(ocr.normalize(info["name"]))
+            if not row:
+                return False
+            info.update(prestige=row["prestige"], trophies=row["trophies"])
         if info.get("trophies") is None:
             known = self.roster.get(info["name"])
             shown = self.menu.lobby_trophies()
@@ -394,6 +461,9 @@ class Tasks:
         key = ocr.normalize(name)
         if not key or key in self.unavailable:
             return None
+        if self.site_rows and key not in self.site_rows:
+            log(f"«{name}» нет в списке BrawlStats. Точные кубки неизвестны, пропускаю.")
+            return None
         info = self.menu.select_by_name(name)
         if not info or ocr.normalize(info.get("name", "")) != key:
             log(f"Выбор «{name}» не подтверждён, пропускаю этот запрос до конца запуска")
@@ -408,6 +478,10 @@ class Tasks:
         for name in push["brawlers"]:
             key = ocr.normalize(name)
             if key in self.push_done or key in self.unavailable:
+                continue
+            if key in self.site_rows and total(self.site_rows[key]) >= push["target"]:
+                log(f"{name}: цель уже достигнута по данным BrawlStats")
+                self.push_done.add(key)
                 continue
             info = self._find_named(name)
             if not info:
@@ -482,9 +556,11 @@ class Tasks:
             self.state_file.write_text(json.dumps(state, ensure_ascii=False, indent=2), encoding="utf-8")
         hours = self.cfg["free_rewards_every_hours"]
         last = state.get("free_rewards")
-        if hours and (not last or (datetime.now() - datetime.fromisoformat(last)).total_seconds() >= hours * 3600):
-            self.menu.collect_free()
-            state["free_rewards"] = datetime.now().isoformat(timespec="minutes")
+        pending, self.rewards_pending = self.rewards_pending, False
+        if pending and hours and (not last or (datetime.now() - datetime.fromisoformat(last)).total_seconds() >= hours * 3600):
+            if self.menu.has_new_modes():
+                self.menu.collect_free()
+                state["free_rewards"] = datetime.now().isoformat(timespec="minutes")
         self.state_file.write_text(json.dumps(state, ensure_ascii=False, indent=2), encoding="utf-8")
 
     def _state(self):

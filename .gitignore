@@ -22,3 +22,5 @@ templates/own_name*.png
 .claude/
 .vscode/
 .idea/
+
+/bot/webview/

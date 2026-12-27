@@ -2,6 +2,7 @@
 когда бот выбирает бойца и проверяет его кубки, — отдельно обходить всех бойцов не нужно."""
 import json
 import re
+import shutil
 from collections import Counter
 from datetime import datetime
 
@@ -91,19 +92,20 @@ def card_trophies(frame):
     return None
 
 
-def read_card(frame):
+def read_card(frame, verified_points=None):
     """Страница бойца -> dict или None, если это не страница бойца."""
     if frame is None:
         return None
     name = " ".join(l.text for l in ocr.read_white(frame, CARD_NAME, scale=2)).strip().upper()
     if not name:
         name = " ".join(l.text for l in ocr.read_white(frame, CARD_TITLE, scale=2)).strip().upper()
-    trophies = card_trophies(frame)
+    trophies = verified_points["trophies"] if verified_points else card_trophies(frame)
     if not name or trophies is None:
         return None
     cls_text = " ".join(l.text for l in ocr.read_white(frame, CARD_CLASS, scale=2))
     return {"name": name, "class": class_of(cls_text), "class_text": cls_text.upper(),
-            "prestige": prestige_digit(frame), "trophies": trophies}
+            "prestige": verified_points["prestige"] if verified_points else prestige_digit(frame),
+            "trophies": trophies}
 
 
 class Stats:
@@ -152,6 +154,7 @@ class Roster:
         self.path = path
         self.brawlers = {}  # имя -> dict
         self.unreadable = []
+        self.web_count = self.web_total = None
         self.updated = None
         self.load()
 
@@ -168,6 +171,7 @@ class Roster:
                     unreadable.append(b)
             self.brawlers, self.unreadable = entries, unreadable
             self.updated = data.get("updated")
+            self.web_count, self.web_total = data.get("web_count"), data.get("web_total")
         except (OSError, ValueError, KeyError, TypeError):
             pass
 
@@ -182,9 +186,25 @@ class Roster:
                     unique[key] = dict(b, name=names.get(key, b["name"]))
         return sorted(unique.values(), key=total)
 
+    def sync(self, rows, count, points):
+        """Для выбора показывать только проверенные числа. Старую историю сохранить отдельно."""
+        backup = self.path.with_name("roster.before-site.json")
+        if self.path.is_file() and not backup.exists():
+            shutil.copyfile(self.path, backup)
+        current = {}
+        for row in rows.values():
+            old = self.get(row["name"]) or {}
+            current[row["name"]] = dict(old, **row)
+        if current != self.brawlers or (count, points) != (self.web_count, self.web_total):
+            self.web_count, self.web_total = count, points
+            self.brawlers = current
+            self.save()
+
     def save(self):
         self.updated = datetime.now().strftime("%Y-%m-%d %H:%M")
         data = {"updated": self.updated, "brawlers": sorted(self.brawlers.values(), key=total) + self.unreadable}
+        if self.web_count:
+            data.update(web_count=self.web_count, web_total=self.web_total)
         temp = self.path.with_suffix(".tmp")
         temp.write_text(json.dumps(data, ensure_ascii=False, indent=1), encoding="utf-8")
         temp.replace(self.path)

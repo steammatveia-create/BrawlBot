@@ -235,6 +235,7 @@ class ProgressTests(unittest.TestCase):
         self.menu.current = "ЛОЛА"
         self.menu.locked.add("БЕРРИ")
         self.tasks.accounts.open = Mock(return_value=self.roster.path.parent / "other")
+        self.cfg["player_sync"] = False
         Tasks._bind_account(self.tasks)
         self.assertIsNone(self.tasks.cur)
         self.assertIsNone(self.menu.current)

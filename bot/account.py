@@ -1,5 +1,5 @@
 """У каждого аккаунта свои данные: список бойцов, статистика, заказ, отметки о приглашениях и шаблон ника — в папке
-accounts/<номер>. Аккаунт узнаём в лобби по картинке ника: она не зависит от OCR и работает с любыми символами."""
+accounts/<номер>. Основной идентификатор — тег профиля, без API остаётся сравнение картинки ника."""
 import shutil
 import time
 
@@ -33,17 +33,24 @@ def account_name(folder):
         return f"аккаунт {folder.name}"
 
 
+def account_tag(folder):
+    try:
+        return (folder / "tag.txt").read_text(encoding="utf-8").strip()
+    except OSError:
+        return ""
+
+
 class Accounts:
     def __init__(self, root):
         self.root = root
         self.folder = root / "accounts"
 
-    def open(self, grab):
+    def open(self, grab, tag=None):
         """Папка аккаунта, который сейчас в лобби; незнакомый ник — новая папка. None — кадра нет."""
         frame, found = None, None
         for attempt in range(NICK_TRIES):
             frame = grab()
-            found = self._known(frame) if frame is not None else None
+            found = self._known(frame, tag) if frame is not None else None
             if found:
                 break
             if attempt < NICK_TRIES - 1:
@@ -55,22 +62,33 @@ class Accounts:
         other = self.root / "BrawlBot"
         if (self.root / "run.py").is_file() and (other / "accounts").is_dir():
             shared = Accounts(other)
-            existing = shared._known(frame)
+            existing = shared._known(frame, tag)
             if existing and (existing / "roster.json").is_file() and (
                     not found or not any((found / n).exists() for n in ("roster.json", "brawler_stats.json", "order.json"))):
+                if tag:
+                    (existing / "tag.txt").write_text(tag, encoding="utf-8")
                 (shared.folder / "current.txt").write_text(existing.name, encoding="utf-8")
                 return existing
         found = found or self._create(frame)
+        if tag:
+            (found / "tag.txt").write_text(tag, encoding="utf-8")
         self._take_old_files(found)
         (self.folder / "current.txt").write_text(found.name, encoding="utf-8")
         return found
 
-    def _known(self, frame):
+    def _known(self, frame, tag=None):
         if not self.folder.exists():
             return None
         x1, y1, x2, y2 = NICK
         crop = frame[y1:y2, x1:x2]
-        for folder in sorted(p for p in self.folder.iterdir() if (p / "nick.png").exists()):
+        folders = sorted(p for p in self.folder.iterdir() if (p / "nick.png").exists())
+        if tag:
+            for folder in folders:
+                if account_tag(folder) == tag:
+                    return folder
+        for folder in folders:
+            if tag and account_tag(folder):
+                continue
             nick = load_image(folder / "nick.png")[NICK_MARGIN:-NICK_MARGIN, NICK_MARGIN:-NICK_MARGIN]
             if cv2.matchTemplate(crop, nick, cv2.TM_CCOEFF_NORMED).max() >= SAME_NICK:
                 return folder
