@@ -10,13 +10,14 @@
 Оба союзника пали — до их возвращения сидеть в кусте и не стрелять: выжил один, значит, команда ещё в игре."""
 import random
 import time
+from time import perf_counter_ns
 from concurrent.futures import ThreadPoolExecutor
 from collections import Counter
 
 import cv2
 import numpy as np
 
-from . import ocr
+from . import arena, ocr
 from .layout import BOX, BUSH, HUD_CIRCLES, Locator, WALL, WATER
 from .log import log
 from .path import Router, build_grid
@@ -166,7 +167,7 @@ class Combat:
         light = cv2.inRange(hsv, (0, 0, 190), (180, 60, 255)) | cv2.inRange(hsv, (20, 120, 190), (34, 255, 255))
         thin = cv2.subtract(light, cv2.morphologyEx(light, cv2.MORPH_OPEN, np.ones((5, 5), np.uint8)))
         thin = cv2.dilate(thin, np.ones((3, 3), np.uint8))
-        return hidden | thin if thin.mean() / 255 <= TEXT_MAX else hidden  # столько надписей не бывает: это вспышка или газ
+        return hidden | thin if cv2.countNonZero(thin) / thin.size <= TEXT_MAX else hidden  # столько надписей не бывает: это вспышка или газ
 
     @staticmethod
     def _side_votes(full, open_part):
@@ -184,6 +185,9 @@ class Combat:
         open_part = self._hidden(hsv) == 0
         if open_part.all() or not open_part.any():
             return mask
+        fast = arena.fill(mask, open_part)
+        if fast is not None:
+            return fast
         full = mask > 0
         votes = self._side_votes(full, open_part) + self._side_votes(full.T, open_part.T).T
         return np.where(open_part, mask, (votes >= 2) * (True if mask.dtype == bool else 255)).astype(mask.dtype)
@@ -236,6 +240,10 @@ class Combat:
         self.counts, self.risks = Counter(), Counter()
         self.last_risk = None
         self.last_frame = None
+        self.plan_ms = []
+        self.urgent_plans = 0
+        self.pressure = (0, False, False)
+        self.gas_since = None
         self.ammo_at, self.ammo = -1., None
         self.walls, self.clearance = None, None
         self.shot_mask = None
@@ -311,6 +319,8 @@ class Combat:
             self.motion.reset()
             self.velocities.clear()
             self.incoming, self.dodge_until = [], 0.
+            self.pressure = (0, False, False)
+            self.gas_since = None
             self.locator.respawning()
             self.fix = None
             self.ctl.release_all()
@@ -341,12 +351,12 @@ class Combat:
             self.stuck_modes[self.mode] = self.stuck_modes.get(self.mode, 0) + 1
             self._log_bump(view.me, now)
         me = view.me or CENTER
-        if stuck or self.incoming or now >= self.plan_at:
-            interval = self.cfg["replan"]
-            if view.enemies and self.cfg.get("projectile_speed"):
-                interval = min(interval, .11)
-            self.plan_at = now + interval
+        if self._replan_due(view, now, stuck):
+            # Замер до отправки команды. Ожидание джойстика не относится к расчёту.
+            self.move_at_ns = None
+            start_ns = perf_counter_ns()
             self._plan(small, view, me, hp, stuck, now)
+            self.plan_ms.append(((self.move_at_ns or perf_counter_ns()) - start_ns) / 1e6)
         if view.me is not None:
             risks = []
             if view.ammo == 0:
@@ -379,6 +389,32 @@ class Combat:
             self.ctl.tap(key, ALONE_TAP if quiet else 0.2)
             self.wiggled_at = now
             self.wiggle_at = now + random.uniform(*(ALONE_WIGGLE if now < self.alone_until else WIGGLE))
+
+    def _replan_due(self, view, now, stuck):
+        """Новая угроза меняет движение на текущем кадре, без ожидания таймера."""
+        count = 0
+        close = False
+        if view.me is not None and not view.lag:
+            reach = self.cfg["engage_range"]
+            for enemy in view.enemies:
+                distance = _dist(enemy, view.me)
+                count += int(distance <= reach)
+                close |= bool(distance <= DEFEND_RANGE)
+        empty = view.ammo == 0
+        old_count, was_close, was_empty = self.pressure
+        urgent = (count > old_count or (close and not was_close)
+                  or (count and empty and not was_empty))
+        # Не прерывать уже начатое уклонение из-за изменения состава врагов.
+        if not stuck and not self.incoming and now < self.plan_at:
+            if not urgent or now < self.dodge_until:
+                return False
+            self.urgent_plans += 1
+        self.pressure = count, close, empty
+        interval = self.cfg["replan"]
+        if count or (view.enemies and self.cfg.get("projectile_speed")):
+            interval = min(interval, .11)
+        self.plan_at = now + interval
+        return True
 
     def _health(self, hp, now):
         """После отступления не возвращаться в бой от одного тика лечения или пропавшей полоски."""
@@ -596,8 +632,10 @@ class Combat:
         danger = self._gas_danger(small_me, here)
         in_gas = here < GAS_INSIDE
         if in_gas and view.me:  # бойца не видно — он погиб и ждёт возвращения, камера просто стоит в газе
-            self.gas_time += self.cfg["replan"]
+            if self.gas_since is not None:
+                self.gas_time += min(max(now - self.gas_since, 0.), .5)
             self._log("in_gas", "Стою в газе, выхожу", now)
+        self.gas_since = now if in_gas and view.me else None
         near_gas = here < (GAS_CLEAR if self.mode == "gas" else GAS_NEAR)
         goal = None  # точка, куда идти (кадр 1280x720); want — направление, если точки нет
         threats = [e for e in view.enemies if _dist(e, me) <= self.cfg["engage_range"]]
@@ -697,20 +735,23 @@ class Combat:
                 self._log(mode, MESSAGES[mode] + (f" (здоровье {hp:.0%})" if mode == "flee" else ""), now)
             self.mode = mode
 
-        obstacles = self.walls | self.outside | self._solid_mask(hsv)
-        if self.land:
-            obstacles |= self.land.water
-        if self.incoming and not near_gas and view.me and self.cfg.get("dodge", True):
+        dodge = self.incoming and not near_gas and view.me and self.cfg.get("dodge", True)
+        needs_route = goal is not None or mode in ("flee", "gas") or (want is not None and not isinstance(want, str))
+        if dodge or needs_route:
+            obstacles = self.walls | self.outside | self._solid_mask(hsv)
+            if self.land:
+                obstacles |= self.land.water
+        if dodge:
             options = []
+            allowed = self._allowed(now)
             for i, d in enumerate(DIRECTIONS):
-                if blocked[i] or danger[i] > .01 or d not in self._allowed(now):
+                if blocked[i] or danger[i] > .01 or d not in allowed:
                     continue
                 vx, vy = VECTORS[d]
-                x, y = round(small_me[0] + vx * 10), round(small_me[1] + vy * 10)
-                if not (2 <= x < obstacles.shape[1]-2 and 2 <= y < obstacles.shape[0]-2):
+                destination = self._dodge_path(obstacles, small_me, vx, vy)
+                if destination is None:
                     continue
-                if obstacles[y-2:y+3, x-2:x+3].any() or self.clearance[y, x] < GAS_MARGIN:
-                    continue
+                x, y = destination
                 score = dodge_score((vx, vy), self.incoming)
                 if d == self.direction:
                     score += .045
@@ -730,7 +771,7 @@ class Combat:
             want = self._escape(obstacles, small_me, here, now)
             if want is None:  # дальше от газа отсюда не уйти
                 want = "stop"
-        else:
+        elif needs_route:
             # путь в обход стен и подальше от газа; если уже стоим ближе к газу — хотя бы не приближаться к нему
             avoid = None
             if self.gas_mask is not None:
@@ -741,6 +782,7 @@ class Combat:
         if isinstance(want, str):
             if self.direction is not None:
                 self.direction = None
+                self.move_at_ns = perf_counter_ns()
                 self.ctl.hold(())
             return
         if goal is not None:
@@ -776,8 +818,20 @@ class Combat:
             self._go(best, now)
             self.turned_at = now
 
+    def _dodge_path(self, obstacles, me, vx, vy):
+        """Проверяем и сам коридор уклонения, а не только свободную точку в конце."""
+        h, w = obstacles.shape
+        for step in (4, 6, 8, 10):
+            x, y = round(me[0] + vx * step), round(me[1] + vy * step)
+            if not (2 <= x < w-2 and 2 <= y < h-2):
+                return None
+            if obstacles[y-2:y+3, x-2:x+3].any() or self.clearance[y, x] < GAS_MARGIN:
+                return None
+        return x, y
+
     def _go(self, direction, now):
         self.direction = direction
+        self.move_at_ns = perf_counter_ns()
         self.ctl.hold(direction)
         self.turn_at = now + random.uniform(*self.cfg["direction_hold"])
         self.still_since = None
@@ -794,11 +848,15 @@ class Combat:
     def _prepare_grid(self, shape, me):
         """Смещение и расстояние от бойца до каждого пикселя уменьшенного кадра."""
         if self.grid is None or self.grid.shape[1:] != shape:
-            self.grid = np.mgrid[0:shape[0], 0:shape[1]]
-        ys, xs = self.grid
-        self.me = me
-        self.dx, self.dy = xs - me[0] / SCALE, ys - me[1] / SCALE
-        self.dist = np.hypot(self.dx, self.dy)
+            self.grid = np.mgrid[0:shape[0], 0:shape[1]].astype(np.float64)
+            self.me = None
+        # В центре карты камера следует за игроком. Координаты можно
+        # переиспользовать, но границы, стены и газ проверяем заново.
+        if self.me != tuple(me):
+            ys, xs = self.grid
+            self.me = tuple(me)
+            self.dx, self.dy = xs - me[0] / SCALE, ys - me[1] / SCALE
+            self.dist = cv2.magnitude(self.dx, self.dy)
         self.outside = self.land.outside if self.land else off_map(shape, me, SCALE)  # за картой: там ничего нет и туда не пройти
 
     def _wall_mask(self, hsv):
@@ -811,7 +869,7 @@ class Combat:
         mask = np.zeros(hsv.shape[:2], np.uint8)
         for lo, hi in self.walls_hsv:
             part = cv2.inRange(hsv, lo, hi)
-            if part.mean() / 255 <= self.cfg["walls"]["max_share"]:  # иначе на этой карте этот цвет совпал с землёй
+            if cv2.countNonZero(part) / part.size <= self.cfg["walls"]["max_share"]:  # иначе на этой карте этот цвет совпал с землёй
                 mask |= part
         mask = self.without_shown(mask, hsv, "wall")
         mask = cv2.morphologyEx(mask, cv2.MORPH_CLOSE, np.ones((3, 3), np.uint8))  # тени и узор на блоках
@@ -872,7 +930,7 @@ class Combat:
             cv2.circle(mask, (int(x / SCALE), int(y / SCALE)), GAS_BODY, 0, -1)
         self.gas_mask = None
         self.clearance = np.full(hsv.shape[:2], GAS_FAR, np.float32)
-        if mask.mean() / 255 < self.cfg["gas"]["min_share"]:
+        if cv2.countNonZero(mask) / mask.size < self.cfg["gas"]["min_share"]:
             return
         kernel = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (GAS_CLOSE, GAS_CLOSE))
         closed = cv2.morphologyEx(mask, cv2.MORPH_CLOSE, kernel)
@@ -938,8 +996,10 @@ class Combat:
         if self._clearance_at((point[0] / SCALE, point[1] / SCALE)) < GAS_CLEAR:
             return False
         memory = None if self.gas_mask is not None else self._gas_memory(now)
+        if memory is None:
+            return True
         to_point = _unit((point[0] - me[0], point[1] - me[1]))
-        return memory is None or to_point is None or to_point @ memory < 0.5
+        return to_point is None or to_point @ memory < 0.5
 
     def _bush(self, hsv, now, radius=BUSH_RADIUS, near=None):
         """(спрятался ли боец в кусте, точка в ближайшем кусте без газа или None). radius — насколько далеко искать,

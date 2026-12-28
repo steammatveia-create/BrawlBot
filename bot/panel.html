@@ -59,6 +59,7 @@ function draw(d){
   const row=document.createElement('div'),b=document.createElement('b'),s=document.createElement('span');
   b.textContent=r.place?'Место '+r.place:'—';
   s.textContent='Атаки '+(r.actions.attack||0)+' · С упреждением '+(r.actions.lead||0)+' · Уклонения '+(r.actions.dodge||0)+' · Супер '+(r.actions.super||0);
+  if(r.planning) s.textContent+=' · План движения '+r.planning.mean_ms+' мс в среднем · 95% до '+r.planning.p95_ms+' мс · Досрочно '+r.planning.urgent;
   row.append(b,r.name+' · '+r.at.slice(0,16).replace('T',' '),document.createElement('br'),s);$('recent').append(row);
  }
  if(!h.recent.length)put('recent','Здесь появятся результаты новых матчей.');

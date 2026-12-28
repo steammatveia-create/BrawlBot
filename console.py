@@ -323,6 +323,8 @@ def main():
             win.close()
         return
     if "--check-plan" in sys.argv:
+        from bot import arena
+        print("Расчёт пути — " + ("ускоренный" if arena.available() else "обычный, Python"))
         print("Проверка сохранённой истории. Перед боем бот заново проверит карточки в игре.")
         stats(Roster(current_dir(ROOT) / "roster.json"), load_config(), interactive=False)
         return

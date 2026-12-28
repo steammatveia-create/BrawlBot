@@ -6,6 +6,8 @@ from collections import deque
 import cv2
 import numpy as np
 
+from . import arena
+
 CELL = 3          # размер клетки сетки в пикселях уменьшенного кадра (×4 = 12 пикселей кадра 1280x720)
 RADIUS = 4        # на сколько раздувать препятствия: примерно радиус бойца (уменьшенный кадр)
 LOOKAHEAD = 30    # как далеко вдоль пути искать точку, куда идти по прямой (клеток)
@@ -36,6 +38,10 @@ class Router:
 
     def _flood(self, start):
         """Волна от бойца: расстояние до каждой клетки и откуда в неё пришли. Углы не срезаем."""
+        result = arena.flood(self.free, start)
+        if result is not None:
+            self.dist, self.prev = result
+            return
         h, w = self.h, self.w
         free = self.free.ravel().tolist()
         dist = [-1] * (w * h)
@@ -162,7 +168,7 @@ class Router:
         i = gy * self.w + gx
         while i >= 0:
             path.append(i)
-            i = self.prev[i]
+            i = int(self.prev[i])
         path.reverse()  # от бойца к цели
         return path
 

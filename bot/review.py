@@ -44,6 +44,13 @@ def finish(combat, now):
                 bumps=sum(combat.stuck_modes.values()), gas=round(combat.gas_time, 1))
     risk = ", ".join(f"{key} ×{v}" for key, v in combat.risks.items()) or "нет данных"
     counts = combat.counts
+    if combat.plan_ms:
+        samples = sorted(combat.plan_ms)
+        avg = round(sum(samples) / len(samples), 2)
+        p95 = round(samples[(95 * len(samples) - 1) // 100], 2)
+        data["planning"] = dict(count=len(samples), mean_ms=avg, p95_ms=p95, urgent=combat.urgent_plans)
+        log(f"Движение — {len(samples)} решений, в среднем {avg} мс, 95% до {p95} мс. "
+            f"Досрочных пересчётов при угрозе — {combat.urgent_plans}.")
     log(f"Команды атаки {counts['attack']}, с упреждением {counts['lead']}, уклонения {counts['dodge']}, "
         f"супер {counts['super']}. Перед возвращением — {risk}")
     return data

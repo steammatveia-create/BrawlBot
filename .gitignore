@@ -24,3 +24,4 @@ templates/own_name*.png
 .idea/
 
 /bot/webview/
+/bot/native/
