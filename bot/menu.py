@@ -125,6 +125,7 @@ class Menu:
         self.social_title = Template(root / "templates/social_title.png", 0.80, (500, 60, 800, 120))
         self.names = {ocr.normalize(n): clean_name(n) for n in names}
         self.site_rows = {}
+        self.site_gap = None  # (число недостающих бойцов, сумма их кубков) для текущего профиля
         self.current = None  # имя выбранного бойца, если его выбирал бот
         self.locked = set()
 
@@ -343,8 +344,12 @@ class Menu:
             return None
         badge = _grid_prestige(frame, target)
         points = self.site_rows.get(self._card_key(actual))
-        if self.site_rows and not points:
-            return None
+        missing = bool(self.site_rows and not points)
+        if missing:
+            # Только в отсортированном списке плана. Для поиска по имени нужны данные сайта.
+            if wanted is not None or self.site_gap is None or badge is None:
+                return None
+            log(f"«{actual}» нет в данных BrawlStats, сверяю кубки на карточке в игре")
         self.ctl.click(*target)
         self.wait_for("select", 3)
         for _ in range(3):
@@ -362,10 +367,15 @@ class Menu:
             if not info or (not points and badge is not None and badge != info["prestige"]):
                 time.sleep(0.35)
                 continue
-            confirmed = self._identity(actual, info["name"], wanted)
+            confirmed = self._identity(actual, info["name"], wanted, strict=missing)
             if not confirmed or (points and ocr.normalize(confirmed) != ocr.normalize(points["name"])):
                 log(f"Имя не подтверждено. В списке «{actual}», на странице «{info['name']}»")
                 return None
+            if missing:
+                count, remaining = self.site_gap
+                if total(info) > remaining or (count == 1 and total(info) != remaining):
+                    log(f"Кубки «{actual}» не совпадают с суммой профиля, пропускаю")
+                    return None
             return dict(info, name=confirmed, verified=True)
         log(f"Не удалось подтвердить прайм и кубки «{name}», пропускаю")
         return None
@@ -383,10 +393,10 @@ class Menu:
                    (len(k) >= 3 and k.translate(fold) == folded[1:])]
         return matches[0] if len(matches) == 1 else key
 
-    def _identity(self, listed, title, wanted=None):
+    def _identity(self, listed, title, wanted=None, *, strict=False):
         """На странице вместо имени может быть скин. Разные известные имена всегда означают ошибку."""
         a, b = self._card_key(listed), self._card_key(title)
-        if not a or not b or (a in self.names and b in self.names and a != b):
+        if not a or not b or (a != b and (strict or (a in self.names and b in self.names))):
             return None
         if wanted:
             expected = ocr.normalize(wanted)
@@ -421,7 +431,9 @@ class Menu:
             page = self.win.grab()
             fresh = self.card_info(page, points) if points else self.card_info(page)
         pos = self.locate("select", page)
-        if not fresh or total(info) != total(fresh) or not self._identity(info["name"], fresh["name"]):
+        missing = bool(self.site_rows and not points)
+        if (not fresh or info["prestige"] != fresh["prestige"] or info["trophies"] != fresh["trophies"]
+                or not self._identity(info["name"], fresh["name"], strict=missing)):
             log("Карточка изменилась перед выбором, проверю список заново")
             return None
         if pos:

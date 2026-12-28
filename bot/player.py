@@ -224,7 +224,8 @@ class Sync:
             self.last = (tag, shown, time.monotonic() + 55, rows, self.count)
             log(f"BrawlStats: точные кубки для {len(rows)} из {self.count} бойцов. Всего на аккаунте {shown}.")
             if len(rows) < self.count:
-                log("На сайте нет точных данных по части бойцов. Не считаю их закрытыми или нулевыми.")
+                log(f"Без точных данных на сайте осталось бойцов — {self.count - len(rows)}. "
+                    "При выборе по плану проверю их карточки в игре.")
             return rows
         except FileNotFoundError:
             log("Не установлен модуль ProfilePage. Проверь комплект программы.")

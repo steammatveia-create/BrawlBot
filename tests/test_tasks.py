@@ -136,6 +136,31 @@ class ProgressTests(unittest.TestCase):
         self.assertEqual(total(self.roster.get("ЭШ")), 1015)
         self.menu._confirm_card.assert_called_once_with(self.tasks.cur)
 
+    def test_verified_zero_missing_from_site_precedes_faster_brawler(self):
+        other = brawler("ВИНС", 250)
+        self.tasks.site_rows = self.menu.site_rows = {"ВИНС": other}
+        self.menu.site_gap = (2, 600)
+        self.roster.update(other)
+        self.tasks.stats.add("ВИНС", 200, 12)
+        zero = dict(brawler("ГРОМОЖАБЫ", 0), verified=True)
+        self.sorted_screen({"ГРОМОЖАБЫ": zero, "ВИНС": other})
+        self.assertEqual(self.tasks.prepare(), "play")
+        self.menu._inspect_card.assert_called_once_with(0, "ГРОМОЖАБЫ")
+        self.assertEqual((self.tasks.cur["name"], self.tasks.goal), ("ГРОМОЖАБЫ", 500))
+        self.assertEqual(total(self.roster.get("ГРОМОЖАБЫ")), 0)
+        self.assertNotIn("ГРОМОЖАБЫ", self.tasks.site_rows)
+        self.assertFalse(self.tasks._read_missing(zero))
+        self.assertFalse(self.tasks._read_missing(dict(zero, trophies=None), from_plan=True))
+        self.assertFalse(self.tasks._read_missing(dict(zero, verified=False), from_plan=True))
+
+    def test_unconfirmed_zero_does_not_enter_history(self):
+        self.tasks.site_rows = self.menu.site_rows = {"ВИНС": brawler("ВИНС", 250)}
+        self.menu.site_gap = (1, 0)
+        self.sorted_screen({"РЭЙ": dict(brawler("РЭЙ", 0), verified=True)})
+        self.menu._confirm_card.side_effect = lambda row: None
+        self.assertEqual(self.tasks.prepare(), "retry")
+        self.assertIsNone(self.roster.get("РЭЙ"))
+
     def test_new_unlisted_brawler_zero_sets_the_first_step(self):
         self.roster.update(brawler("ЧАРЛИ", 591))
         self.sorted_screen({"РЭЙ": brawler("РЭЙ", 0), "ЧАРЛИ": brawler("ЧАРЛИ", 652)})

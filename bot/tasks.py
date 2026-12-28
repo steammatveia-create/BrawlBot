@@ -149,6 +149,7 @@ class Tasks:
     def _bind_account(self):
         """В лобби: чей это аккаунт. Другой аккаунт — другие бойцы, статистика, заказ, отметки и ник над бойцом."""
         self.site_rows = self.menu.site_rows = {}
+        self.menu.site_gap = None
         self.profile_total = None
         profile = None
         if self.cfg.get("player_sync", True):
@@ -171,6 +172,10 @@ class Tasks:
             if rows:
                 self.roster.sync(rows, self.sync.count, profile[1])
                 self.site_rows = self.menu.site_rows = rows
+                if len(rows) < self.sync.count:
+                    self.menu.site_gap = (self.sync.count - len(rows), profile[1] - sum(map(total, rows.values())))
+                    # Каталог помогает прочитать имена новых бойцов. Наличие проверяем на экране.
+                    self.menu.names.update({ocr.normalize(n): n for n in player.NAMES.values()})
                 self.menu.names.update({k: r["name"] for k, r in rows.items()})
             if self.task == "push" and (not rows or (self.cur and ocr.normalize(self.cur["name"]) not in rows)):
                 self.site_fails += 1
@@ -395,8 +400,8 @@ class Tasks:
         """Ступень задаёт минимум в игре. Вчерашние кубки в файле могут быть устаревшими."""
         ceiling = self.cfg["trophies"]["ceiling"]
         info = self.menu.select_least_trophies(skip=self.unavailable, choose=self._plan_order,
-                                               observe=self.roster.update)
-        if not self._read_missing(info):
+                                               observe=self._observe_plan_card)
+        if not self._read_missing(info, from_plan=True):
             return
         if total(info) >= ceiling:
             log(f"Минимум в списке {total(info)}, достигнут потолок {ceiling}. Останавливаюсь")
@@ -408,6 +413,11 @@ class Tasks:
             self.goal = self._next_step(info, ceiling)
             log(f"План: {info['name']} {total(info)} -> {self.goal}")
 
+    def _observe_plan_card(self, info):
+        # Для пропущенного сайтом бойца запись делает _use после повторной проверки и выхода в лобби.
+        if not self.site_rows or ocr.normalize(info["name"]) in self.site_rows:
+            self.roster.update(info)
+
     def _plan_order(self, first, visible):
         """Предложить более быстрых бойцов с экрана. Menu ещё раз сверит их фактические кубки."""
         ceiling = self.cfg["trophies"]["ceiling"]
@@ -417,6 +427,8 @@ class Tasks:
         log(f"Минимум на экране: {first['name']} {total(first)}, ближайшая цель {step}")
         slow = {ocr.normalize(n) for n in self.skip}
         rotate = ocr.normalize(first["name"]) in slow
+        if total(first) == 0 and not rotate:
+            return step, []
         alternatives = []
         for name in visible:
             if ocr.normalize(name) in slow:
@@ -431,15 +443,17 @@ class Tasks:
         alternatives.sort(key=lambda pair: pair[0], reverse=True)
         return step, [name for _, name in alternatives[:STRONG_TRIES]]
 
-    def _read_missing(self, info):
+    def _read_missing(self, info, *, from_plan=False):
         """Нечитаемая карточка не означает ноль кубков. Сначала проверяем лобби и список аккаунта."""
         if not info or not info.get("name"):
             return False
         if self.site_rows:
             row = self.site_rows.get(ocr.normalize(info["name"]))
-            if not row:
+            if row:
+                info.update(prestige=row["prestige"], trophies=row["trophies"])
+            elif not (from_plan and self.menu.site_gap is not None and info.get("verified")
+                      and info.get("trophies") is not None):
                 return False
-            info.update(prestige=row["prestige"], trophies=row["trophies"])
         if info.get("trophies") is None:
             known = self.roster.get(info["name"])
             shown = self.menu.lobby_trophies()

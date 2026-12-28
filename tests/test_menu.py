@@ -28,6 +28,44 @@ class MenuChecks(unittest.TestCase):
         self.enterContext(patch("bot.menu.time.sleep"))
         self.enterContext(patch("bot.menu.paste"))
 
+    def test_partial_profile_allows_confirmed_zero_in_sorted_list_only(self):
+        self.menu.site_rows = {"БУЛЛ": {"name": "БУЛЛ", "prestige": 0, "trophies": 250}}
+        self.menu.list_card_name = Mock(return_value="ГРОМОЖАБЫ")
+        self.win.grab.return_value = np.zeros((720, 1280, 3), np.uint8)
+        self.menu.locate = Mock(return_value=(500, 600))
+        self.menu.wait_for = Mock(return_value=True)
+        self.menu.lobby_trophies = Mock(return_value=0)
+        card = dict(name="ГРОМОЖАБЫ", prestige=0, trophies=0)
+        self.menu.card_info = Mock(return_value=card)
+        with patch("bot.menu._card_pos", return_value=(340, 190)), \
+                patch("bot.menu._grid_prestige", return_value=0) as badge:
+            self.assertIsNone(self.menu._inspect_card(0, card["name"]))  # полный профиль
+            self.menu.site_gap = (2, 600)
+            self.assertIsNone(self.menu._inspect_card(0, card["name"], wanted=card["name"]))
+            self.ctl.click.assert_not_called()
+            info = self.menu._inspect_card(0, card["name"])
+            self.assertEqual(self.menu._confirm_card(info), dict(card, verified=True))
+            self.assertEqual(self.menu.card_info.call_count, 2)
+            self.assertNotIn(card["name"], self.menu.site_rows)
+            self.menu.site_gap = (1, 600)
+            self.assertIsNone(self.menu._inspect_card(0, card["name"]))  # сумма не сходится
+            self.menu.site_gap = (2, 600)
+            badge.return_value = 1
+            self.assertIsNone(self.menu._inspect_card(0, card["name"]))
+            badge.return_value = 0
+            self.menu.card_info.return_value = None
+            self.assertIsNone(self.menu._inspect_card(0, card["name"]))
+
+    def test_missing_card_needs_two_matching_readings(self):
+        self.menu.site_rows = {"БУЛЛ": {"name": "БУЛЛ"}}
+        self.menu.site_gap = (2, 600)
+        self.menu.locate = Mock(return_value=(500, 600))
+        card = dict(name="БЕРРИ", prestige=0, trophies=0, verified=True)
+        for change in (dict(name="СКИН"), dict(trophies=7), dict(prestige=1)):
+            self.menu.card_info = Mock(return_value=dict(card, **change))
+            self.assertIsNone(self.menu._confirm_card(card))
+        self.ctl.click.assert_not_called()
+
     def test_similar_names_and_skin(self):
         self.assertFalse(_same_name("", "ЭШ"))
         self.assertFalse(_same_name("БОЛТ", "БО"))

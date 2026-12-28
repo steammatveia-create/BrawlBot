@@ -157,6 +157,27 @@ class PlayerTests(unittest.TestCase):
         self.assertEqual(accounts.open(lambda: frame, "#2PP"), a)
         self.assertEqual(account_tag(b), "#2PG")
 
+    @patch("bot.player.identify", return_value=("#2PP", 2372))
+    def test_partial_profile_scope_is_reset_on_refresh(self, identify):
+        t = self.tasks
+        t.account = self.root
+        t.accounts.open = Mock(return_value=self.root)
+        self.menu.names = {}
+        rows = player.parse(sample(), "#2PP", 2372)
+        t.sync.fetch = Mock(return_value=rows)
+        t.sync.count = len(rows) + 1
+        self.assertTrue(t._bind_account())
+        self.assertEqual(self.menu.site_gap, (1, 0))
+        self.assertIn("ГРОМОЖАБЫ", self.menu.names.values())
+        self.assertNotIn("ГРОМОЖАБЫ", self.menu.site_rows)
+        t.sync.count = len(rows)
+        self.assertTrue(t._bind_account())
+        self.assertIsNone(self.menu.site_gap)
+        t.sync.fetch.return_value = {}
+        self.assertTrue(t._bind_account())
+        self.assertFalse(self.menu.site_rows)
+        self.assertIsNone(self.menu.site_gap)
+
     def test_progress_verified_by_tag_ignores_ocr(self):
         self.tasks.site_rows = player.parse(sample(), "#2PP", 2372)
         self.tasks.cur = dict(name="ПАЙПЕР", prestige=1, trophies=334)
