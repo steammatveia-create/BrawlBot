@@ -22,7 +22,7 @@ def candidates(hsv, me, bodies, ranges):
         cv2.rectangle(mask, (x - 11, y - 32), (x + 11, y + 6), 0, -1)
     _, _, stats, centers = cv2.connectedComponentsWithStats(mask)
     points = []
-    for (x, y, w, h, area), (cx, cy) in zip(stats[1:].tolist(), centers[1:]):
+    for (_, _, w, h, area), (cx, cy) in zip(stats[1:].tolist(), centers[1:]):
         if 3 <= area <= 95 and max(w, h) <= min(15, 3 * min(w, h)) and area >= 0.25 * w * h:
             if math.hypot(cx * 4 - me[0], cy * 4 - me[1]) < 520:
                 points.append((4 * cx + 1.5, 4 * cy + 1.5))

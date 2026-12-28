@@ -262,11 +262,11 @@ class Sight:
         self.learned = {}   # кандидаты в шаблон ника: позиция -> сколько раз видели
         self.cube_hsv = [CUBE_HSV]  # цвета куба силы: свой и те, что показал человек
         icon = cfg["lag_icon"]
-        self.lag_icon = Template(root / icon["template"], icon["threshold"], icon["region"])
+        self.lag_icon = Template(root / icon["template"], icon["threshold"], icon["region"], prefilter=True)
         text = cfg["respawn"]
-        self.respawn_text = Template(root / text["template"], text["threshold"], text["region"], scales=(1.12,))
+        self.respawn_text = Template(root / text["template"], text["threshold"], text["region"], scales=(1.12,), prefilter=True)
         text = cfg["idle_warning"]
-        self.idle_text = Template(root / text["template"], text["threshold"], text["region"])
+        self.idle_text = Template(root / text["template"], text["threshold"], text["region"], prefilter=True)
 
     def use_name(self, path):
         """Свой ник над бойцом у каждого аккаунта свой. Шаблона ещё нет — бот найдёт ник сам и сохранит его сюда."""
@@ -279,7 +279,7 @@ class Sight:
         под которой полоска здоровья, — и, увидев её несколько раз подряд, сохранить как новый шаблон."""
         mask = cv2.dilate(green, cv2.getStructuringElement(cv2.MORPH_RECT, (9, 3)))
         _, _, stats, _ = cv2.connectedComponentsWithStats(mask)
-        for x, y, w, h, area in stats[1:]:
+        for x, y, w, h, _ in stats[1:]:
             if not (25 <= w <= 170 and 10 <= h <= 28):
                 continue
             cx, cy = x + w // 2, y + h // 2
@@ -326,7 +326,16 @@ class Sight:
                 if pos:
                     self.last = pos
                     return pos
-        self.last = self._match(green)
+        # Положительное совпадение обязательно перекрывает хотя бы один зелёный
+        # пиксель. По краям оставляем запас на полную ширину и высоту ника.
+        x, y, w, h = cv2.boundingRect(green)
+        self.last = None
+        if w and h:
+            th, tw = self.name.shape
+            left, top = max(0, x - tw + 1), max(0, y - th + 1)
+            search = green[top:y + h + th - 1, left:x + w + tw - 1]
+            if search.shape[0] >= th and search.shape[1] >= tw:
+                self.last = self._match(search, left, top)
         return self.last
 
     @staticmethod

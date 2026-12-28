@@ -160,25 +160,30 @@ def run_bot(cfg, settings, task, **extra):
     print("F8 — пауза, F9 или F10 — остановить, на нажатие бот отвечает сигналом. Если клавиши не помогают — запусти «СТОП.bat» в этой папке.\n")
     time.sleep(1)
     end = time.monotonic() + settings["minutes"] * 60 if settings["minutes"] else None
-    for attempt in range(1, 21):  # бот работает без присмотра: после ошибки — записать её и запустить снова
+    for attempt in range(1, 21):
         left = (end - time.monotonic()) / 60 if end else 0
         if end and left <= 0:
             break
-        bot = None
         try:
             bot = Bot(cfg, ROOT)
             bot.run(left)
-            if bot.restart_self:
-                relaunch(cfg, settings, task, left)
-            if not bot.running:  # F10 или задача выполнена
+            if not bot.restart_self:
                 break
         except Exception as e:
-            log("Ошибка, перезапускаю бота через 5 секунд:\n" + traceback.format_exc())
-            time.sleep(5)
-            if isinstance(e, MemoryError) or "Insufficient memory" in str(e):
-                relaunch(cfg, settings, task, left)  # кончилась память: новый процесс начнёт с чистого листа
-        if bot and bot.running and end is None:
-            break
+            log(f"Ошибка запуска {attempt} из 20\n" + traceback.format_exc())
+            if attempt == 20:
+                break
+            log("Повтор через 5 секунд")
+            time.sleep(min(5, max(0, end - time.monotonic())) if end else 5)
+            if (ROOT / "STOP").exists():
+                break
+            if not (isinstance(e, MemoryError) or "Insufficient memory" in str(e)):
+                continue
+        # После долгой сессии нельзя заново выдавать весь исходный лимит.
+        remaining = (end - time.monotonic()) / 60 if end else 0
+        if not end or remaining > 0:
+            relaunch(cfg, settings, task, remaining)
+        break
     ask("\nEnter — в меню")
 
 
@@ -193,7 +198,7 @@ def spawn(*args):
 def relaunch(cfg, settings, task, minutes):
     """Запустить пульт заново с той же задачей и выйти: так освобождается вся память процесса."""
     log("Перезапускаю пульт")
-    resume = {"task": task, "mode": settings["mode"], "minutes": max(minutes, 1) if minutes else 0, "push": cfg["push"], "order": cfg["order"]}
+    resume = {"task": task, "mode": settings["mode"], "minutes": minutes, "push": cfg["push"], "order": cfg["order"]}
     (ROOT / "resume.json").write_text(json.dumps(resume, ensure_ascii=False), encoding="utf-8")
     spawn("--resume")
     os._exit(0)

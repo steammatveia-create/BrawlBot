@@ -1,9 +1,11 @@
 """Главный цикл: узнать экран -> нажать нужную кнопку в меню или драться, если идёт бой."""
 import ctypes
+import os
 import threading
 import time
 import winsound
 from collections import deque
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
 
 import cv2
@@ -29,7 +31,8 @@ from .touch import TouchControls
 from .vision import GiftTemplate, Template, save_image
 
 
-DETECT_EVERY = 0.5  # в бою проверять, какой сейчас экран, раз в столько секунд: проверка занимает около 0.1 с
+DETECT_EVERY = 0.5
+SCREEN_POOL = ThreadPoolExecutor(max_workers=3, thread_name_prefix="screens") if (os.cpu_count() or 1) >= 4 else None
 RELOAD_GRACE = 3.0  # после нажатия «Перезагрузить» на экране ещё виден старый кадр боя
 POPUP_CLOSING = 1.0  # сколько секунд закрывается окно поверх экрана
 SAME_SCREEN = 6.0    # средняя разница маленьких снимков меньше этого — тот же экран
@@ -113,8 +116,9 @@ class Screen:
         self.tap_unknown_after = cfg.get("tap_unknown_after", 0)  # сколько секунд после клика тапать незнакомые экраны
         self.hold_time = cfg.get("hold_time", 0)  # action: hold — сколько секунд удерживать
         self.wait_first = cfg.get("wait_first", 0)  # action: click — нажать, только если экран держится столько секунд
-        template = GiftTemplate if self.name == "holiday_gift" else Template
-        self.template = template(root / cfg["template"], cfg.get("threshold", 0.8), cfg.get("region"))
+        args = root / cfg["template"], cfg.get("threshold", 0.8), cfg.get("region")
+        self.template = GiftTemplate(*args) if self.name == "holiday_gift" else Template(
+            *args, prefilter=self.action != "combat")
 
 
 class LowMemory(BackgroundError):
@@ -122,6 +126,8 @@ class LowMemory(BackgroundError):
 
 
 class Bot:
+    deadline = float("inf")
+
     def __init__(self, cfg, root, dry=False):
         self.background = cfg.get("background", False)
         if self.background:
@@ -138,7 +144,7 @@ class Bot:
         self.ctl = controls(self.win, keys)
         self.ctl.before_click = self._close_popup
         self.ctl.gate = self._gate
-        self.combat =Combat(cfg["combat"], self.ctl, root, cfg["classes"], cfg["brawlers"])
+        self.combat = Combat(cfg["combat"], self.ctl, root, cfg["classes"], cfg["brawlers"])
         self.learned = Learned(root)
         self.combat.apply_learned(self.learned.colors)
         self.combat.locator.mode = cfg["game_mode"]
@@ -192,9 +198,9 @@ class Bot:
 
     def stop(self):
         if self.running:
+            self.running = False
             log("Останавливаюсь")
             _sound(900, 600)
-        self.running = False
 
     def _watch_keys(self):
         """Горячие клавиши и файл STOP — в своём потоке: бот может надолго уйти в меню, а клавиша должна работать всегда.
@@ -216,13 +222,13 @@ class Bot:
         """Перед каждым действием в меню: на паузе подождать, после стопа прервать всё, что бот делал."""
         if self.paused:
             self.ctl.release_all()
-        while self.paused and self.running:
+        while self.paused and not self._should_stop():
             time.sleep(0.05)
-        if not self.running:
+        if self._should_stop():
             raise BotStopped
 
     def _should_stop(self):
-        return not self.running
+        return not self.running or time.monotonic() >= self.deadline
 
     def _check_disk(self, now):
         """Диск почти кончился — штатно закрыть BlueStacks и остановиться: при полном диске Android теряет данные."""
@@ -334,7 +340,7 @@ class Bot:
         threading.Thread(target=self._watch_keys, daemon=True).start()
         ctypes.windll.kernel32.SetThreadExecutionState(AWAKE_RUN)
         try:
-            deadline = time.monotonic() + minutes * 60 if minutes else float("inf")
+            self.deadline = deadline = time.monotonic() + minutes * 60 if minutes else float("inf")
             if self.background:
                 try:
                     self.win.start(self.launcher)
@@ -374,12 +380,14 @@ class Bot:
             log("Мышь в углу экрана — останавливаюсь")
             self.running = False
         finally:
+            self.running = False  # завершить опрос клавиш и после таймера в режиме Windows
             ctypes.windll.kernel32.SetThreadExecutionState(AWAKE_END)
-            self.ctl.release_all()
-            self._finish_review()
-            if self.background:
-                self.running = False
-                self.win.close()
+            try:
+                self.ctl.release_all()
+                self._finish_review()
+            finally:
+                if self.background:
+                    self.win.close()
             log(f"Бот остановлен. Матчей сыграно: {self.matches}")
 
     def _finish_review(self, frame=None):
@@ -393,6 +401,17 @@ class Bot:
                 log(f"Не прочитал место — {exc}")
         review.save(folder, data)
         self.pending_review = None
+
+    def _fight_frame(self, frame, captured_at, now):
+        if self.paused or self._should_stop():
+            self.ctl.release_all()
+            return
+        self.combat.step(frame, captured_at)
+        self._sample(frame, now)
+        if self.background:
+            self.win.wait_next(captured_at)
+        else:
+            time.sleep(0.01)
 
     def tick(self):
         if not self.running:
@@ -429,10 +448,7 @@ class Bot:
 
         now = time.monotonic()
         if self.in_combat and now - self.last_detect < DETECT_EVERY and not _dialog_panel(frame):
-            self.combat.step(frame, captured_at)
-            self._sample(frame, now)
-            time.sleep(0.003 if self.background else 0.01)
-            return
+            return self._fight_frame(frame, captured_at, now)
         self.last_detect = now
         screen, pos = self._detect(frame)
         if screen:
@@ -470,10 +486,7 @@ class Bot:
 
         if self.in_combat:
             self.unknown_since = now
-            self.combat.step(frame, captured_at)
-            self._sample(frame, now)
-            time.sleep(0.01)
-            return
+            return self._fight_frame(frame, captured_at, now)
 
         if self.learned.refresh():
             self.combat.apply_learned(self.learned.colors)
@@ -752,6 +765,12 @@ class Bot:
         return screen.template.find(frame) or reconnect_button(frame, screen.name)
 
     def _detect(self, frame):
+        # В бою почти все шаблоны проверяются до конца. OpenCV отпускает GIL.
+        # В рабочих потоках только сравнение изображений. Диалоги с OCR
+        # и короткие поиски в меню остаются в основном потоке.
+        if SCREEN_POOL and getattr(self, "in_combat", False) and not _dialog_panel(frame):
+            positions = list(SCREEN_POOL.map(lambda s: s.template.find(frame), self.screens))
+            return next(((s, pos) for s, pos in zip(self.screens, positions) if pos), (None, None))
         for s in self.screens:
             pos = self._reconnect_pos(s, frame) if s.name in RECONNECT_DIALOGS else s.template.find(frame)
             if pos:
@@ -760,8 +779,8 @@ class Bot:
 
     def _report(self, frame):
         """Режим --dry: показать совпадение с каждым шаблоном."""
-        found = [s.name for s in self.screens if
-                 (self._reconnect_pos(s, frame) if s.name in RECONNECT_DIALOGS else s.template.find(frame))]
+        found = [s.name for s in self.screens if s.template.find(frame, exact=True)
+                 or (s.name in RECONNECT_DIALOGS and reconnect_button(frame, s.name))]
         scores = "  ".join(f"{s.name}={s.template.score:.2f}" for s in self.screens)
         log(f"{found[0] if found else '???':<16} | {scores}")
 

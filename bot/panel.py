@@ -36,12 +36,26 @@ class Panel:
         self.worker = None
         self.error = ""
         self.closed = False
+        self.history_key = self.history = None
         self.token = secrets.token_urlsafe(24)
         self.page = Path(__file__).with_name("panel.html").read_text(encoding="utf-8").replace("__TOKEN__", self.token)
 
     @property
     def active(self):
         return bool(self.worker and self.worker.is_alive())
+
+    def _history(self, hero):
+        folder = current_dir(ROOT)
+        try:
+            info = (folder / "combat_history.jsonl").stat()
+        except OSError:
+            self.history_key = None
+            return review.summary(folder, hero)
+        key = folder, hero, info.st_mtime_ns, info.st_size
+        if key != self.history_key:
+            self.history = review.summary(folder, hero)
+            self.history_key = key
+        return self.history
 
     def _run(self, minutes):
         try:
@@ -76,7 +90,7 @@ class Panel:
         combat = self.bot.combat if active else None
         return dict(active=active, paused=active and self.bot.paused, error=self.error,
                     name=combat.brawler if combat else "", actions=dict(combat.counts) if combat else {},
-                    history=review.summary(current_dir(ROOT), data.get("filter")))
+                    history=self._history(data.get("filter")))
 
 
 class Handler(BaseHTTPRequestHandler):

@@ -55,6 +55,7 @@ class Tasks:
         self.account = None       # папка аккаунта, который сейчас в игре
         self.sync = player.Sync()
         self.site_rows = {}
+        self.profile_total = None
         self.profile_fails = 0
         self.retry_at = 0.0
         self.site_fails = 0
@@ -65,6 +66,9 @@ class Tasks:
     # --- события из главного цикла ---
 
     def on_match_start(self):
+        self.profile_total = None
+        # После серии суммарные кубки могут остаться теми же.
+        self.sync.invalidate()
         if self.since_select is not None:
             self.rewards_pending = True
             if self.batch_start is None:
@@ -145,6 +149,7 @@ class Tasks:
     def _bind_account(self):
         """В лобби: чей это аккаунт. Другой аккаунт — другие бойцы, статистика, заказ, отметки и ник над бойцом."""
         self.site_rows = self.menu.site_rows = {}
+        self.profile_total = None
         profile = None
         if self.cfg.get("player_sync", True):
             profile = player.identify(self.menu)
@@ -161,6 +166,7 @@ class Tasks:
         if folder != self.account:
             self._switch_account(folder)
         if profile:
+            self.profile_total = profile[1]
             rows = self.sync.fetch(*profile)
             if rows:
                 self.roster.sync(rows, self.sync.count, profile[1])
@@ -180,6 +186,8 @@ class Tasks:
             return
         self.rewards_pending = False
         self.account = folder
+        self.profile_total = None
+        self.site_fails = self.mode_fails = 0
         self.mute_retry_at = 0.0
         self.roster = Roster(folder / "roster.json")
         self.stats = Stats(folder / "brawler_stats.json")
@@ -306,7 +314,7 @@ class Tasks:
         return max(done, sum(o["brawlers"].values())) if o["bad_reads"] >= ORDER_BAD_READS or o["start"] is None else done
 
     def _save_order(self):
-        self.order_file.write_text(json.dumps(self.order, ensure_ascii=False, indent=1), encoding="utf-8")
+        _save_json(self.order_file, self.order)
 
     def _check_order(self):
         """В лобби: прочитать кубки аккаунта и остановиться, если цель взята. Это единственное, что нажимать не требуется:
@@ -344,8 +352,8 @@ class Tasks:
         """Кубки аккаунта. В лобби они обновляются не сразу: сразу после боя там ещё прошлое число. Поэтому первое число берём
         с паузой, а дальше ждём, пока рост аккаунта догонит рост бойцов: кубки бойца на экране уже свежие."""
         o = self.order
-        if self.site_rows:
-            return self.roster.web_total
+        if self.profile_total is not None:
+            return self.profile_total
         if o["start"] is None:
             time.sleep(ORDER_SETTLE)
             return self.menu.account_trophies()
@@ -553,7 +561,7 @@ class Tasks:
             self.mute_retry_at = time.monotonic() + 3600
             if self.menu.mute_invites():
                 state["invites_muted"] = date.today().isoformat()
-            self.state_file.write_text(json.dumps(state, ensure_ascii=False, indent=2), encoding="utf-8")
+                _save_json(self.state_file, state)
         hours = self.cfg["free_rewards_every_hours"]
         last = state.get("free_rewards")
         pending, self.rewards_pending = self.rewards_pending, False
@@ -561,10 +569,27 @@ class Tasks:
             if self.menu.has_new_modes():
                 self.menu.collect_free()
                 state["free_rewards"] = datetime.now().isoformat(timespec="minutes")
-        self.state_file.write_text(json.dumps(state, ensure_ascii=False, indent=2), encoding="utf-8")
+                _save_json(self.state_file, state)
 
     def _state(self):
         try:
-            return json.loads(self.state_file.read_text(encoding="utf-8"))
+            state = json.loads(self.state_file.read_text(encoding="utf-8"))
         except (OSError, ValueError):
             return {}
+        if not isinstance(state, dict):
+            return {}
+        for key, parse in (("invites_muted", date.fromisoformat), ("free_rewards", datetime.fromisoformat)):
+            if key in state:
+                try:
+                    parsed = parse(state[key])
+                    if getattr(parsed, "tzinfo", None):
+                        state.pop(key)
+                except (TypeError, ValueError):
+                    state.pop(key)
+        return state
+
+
+def _save_json(path, data):
+    temp = path.with_suffix(".tmp")
+    temp.write_text(json.dumps(data, ensure_ascii=False, indent=1), encoding="utf-8")
+    temp.replace(path)

@@ -178,6 +178,13 @@ class AndroidWindow(GameWindow):
     def grab(self):
         return self.snapshot()[1]
 
+    def wait_next(self, captured_at):
+        """Декодер будит цикл боя. Тайм-аут оставляет доступными паузу и проверку связи."""
+        self.ready.clear()
+        # Кадр мог прийти и до clear(), и между проверкой и wait().
+        if not self.error and self.latest and self.latest[0] == captured_at:
+            self.ready.wait(.04)
+
     def snapshot(self):
         self.check_game()
         snap = self.latest

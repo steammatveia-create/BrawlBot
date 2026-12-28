@@ -191,10 +191,11 @@ class Roster:
         backup = self.path.with_name("roster.before-site.json")
         if self.path.is_file() and not backup.exists():
             shutil.copyfile(self.path, backup)
-        current = {}
-        for row in rows.values():
-            old = self.get(row["name"]) or {}
-            current[row["name"]] = dict(old, **row)
+        # Индекс строится один раз на весь профиль. Как и get(), берём первую запись.
+        previous = {}
+        for name, old in self.brawlers.items():
+            previous.setdefault(ocr.normalize(name), old)
+        current = {row["name"]: dict(previous.get(key, {}), **row) for key, row in rows.items()}
         if current != self.brawlers or (count, points) != (self.web_count, self.web_total):
             self.web_count, self.web_total = count, points
             self.brawlers = current

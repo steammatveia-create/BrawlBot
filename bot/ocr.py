@@ -121,8 +121,11 @@ def _gold(img, region):
     return cv2.inRange(hsv, (15, 40, 170), (40, 255, 255)) | cv2.inRange(hsv, (0, 0, 200), (180, 60, 255))
 
 
+_LOOKALIKES = str.maketrans("ABCEHKMOPTXY", "АВСЕНКМОРТХУ")
+
+
 def normalize(text):
     """Для сравнения: заглавные, ё -> е, латинские двойники кириллицы -> кириллица, без пробелов и знаков."""
     text = text.upper().replace("Ё", "Е")
-    text = text.translate(str.maketrans("ABCEHKMOPTXY", "АВСЕНКМОРТХУ"))
+    text = text.translate(_LOOKALIKES)
     return "".join(ch for ch in text if ch.isalnum())

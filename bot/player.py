@@ -11,6 +11,8 @@ from . import ocr
 from .log import log
 
 TAG = re.compile(r"#[0289PYLQGRJCUV]{3,14}")
+_TAG_IN_TEXT = re.compile(TAG.pattern + r"(?![A-Z0-9])")
+_TAG_CHARS = str.maketrans("РУСОВАЕO", "PYCOBAE0")
 
 # Локализуем по ID портрета на странице, а не по позиции в ответе.
 _IDS = {
@@ -39,11 +41,16 @@ def read_tag(frame):
         img = crop if level is None else cv2.cvtColor(
             cv2.inRange(crop[:, :, 1], level, 255), cv2.COLOR_GRAY2BGR)
         for scale in (1.5, 2, 3):
+            candidates = set()
             for line in ocr.read(img, scale=scale):
-                text = line.text.upper().translate(str.maketrans("РУСОВАЕ", "PYCOBAE")).replace("O", "0")
-                match = re.search(r"#[0289PYLQGRJCUV]{3,14}(?![A-Z0-9])", text)
-                if match:
-                    votes[match[0]] += 1
+                candidates.update(_TAG_IN_TEXT.findall(line.text.upper().translate(_TAG_CHARS)))
+            # Один проход даёт не больше одного голоса. Пять из девяти —
+            # большинство, оставшиеся проходы уже не изменят результат.
+            if len(candidates) == 1:
+                tag = candidates.pop()
+                votes[tag] += 1
+                if votes[tag] >= 5:
+                    return tag
     if votes:
         tag, count = votes.most_common(1)[0]
         if count >= 3 and count > sum(votes.values()) / 2:
@@ -74,13 +81,16 @@ def identify(menu):
     menu.ctl.click(89, 52)
     seen = False
     tag_seen = False
+    previous = None
     votes = Counter()
     for _ in range(7):
         time.sleep(0.25)
         menu.ctl._check_gate()
         frame = menu.win.grab()
-        if frame is None:
+        # AndroidWindow возвращает тот же массив, пока декодер не выдал новый кадр.
+        if frame is None or frame is previous:
             continue
+        previous = frame
         title = "".join(l.text for l in ocr.read(frame, (564, 48, 950, 99), scale=1.5))
         if "ПУТЬКСЛАВЕ" not in ocr.normalize(title):
             continue
@@ -187,8 +197,11 @@ def load_page(tag):
 
 class Sync:
     def __init__(self):
-        self.last = None
         self.next_try = {}
+        self.invalidate()
+
+    def invalidate(self):
+        self.last = None
         self.count = None
 
     def fetch(self, tag, shown):
@@ -198,6 +211,7 @@ class Sync:
         if self.last and self.last[:2] == (tag, shown) and time.monotonic() < self.last[2]:
             self.count = self.last[4]
             return self.last[3]
+        self.last = None
         try:
             data = load_page(tag)
             if (isinstance(data, dict) and data.get("tag") == tag

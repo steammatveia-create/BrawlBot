@@ -55,7 +55,7 @@ class MenuChecks(unittest.TestCase):
                     pos = i % 9
                     results = [other] * 9
                     results[pos] = wanted
-                    self.menu.list_card_name = lambda index, frame: results[index]
+                    self.menu.list_card_name = lambda index, frame, results=results: results[index]
                     self.assertEqual(self.menu._search_result(None, wanted), (pos, wanted))
                     self.assertEqual(self.menu._identity(wanted, wanted, wanted), wanted)
                     self.assertIsNone(self.menu._identity(wanted, other, wanted))
@@ -69,7 +69,7 @@ class MenuChecks(unittest.TestCase):
                     (["ШЕИД", "ЩЕЙД"], "ШЕЙД", None),
                     (["БИТ"], "8-БИТ", (0, "БИТ"))]:
                 with self.subTest(choices=choices):
-                    self.menu.list_card_name = lambda i, f: choices[i] if i < len(choices) else ""
+                    self.menu.list_card_name = lambda i, f, choices=choices: choices[i] if i < len(choices) else ""
                     self.assertEqual(self.menu._search_result(None, wanted), expected)
         self.assertEqual(self.menu._identity("БИТ", "8-БИТ", "8-БИТ"), "8-БИТ")
         self.assertIsNone(self.menu._identity("БИТ", "ПРИВИДЕНИЕ", "8-БИТ"))
@@ -94,7 +94,7 @@ class MenuChecks(unittest.TestCase):
         for intro, expected in [("Кит — звезда", "КИТ"), ("Болт всегда", "БОЛТ"), ("Лу — робот", "ЛУ")]:
             with self.subTest(intro=intro):
                 info = {"name": "СКИН", "class": "support"}
-                def read(frame, region, scale):
+                def read(frame, region, scale, intro=intro):
                     return [Mock(text=intro)] if region == CARD_INTRO else []
                 with patch("bot.menu.read_card", return_value=info), patch("bot.menu.ocr.read_white", side_effect=read):
                     self.assertEqual(self.menu.card_info(None)["name"], expected)
@@ -130,7 +130,7 @@ class MenuChecks(unittest.TestCase):
                 self.menu._clear_search = Mock()
                 self.menu.wait_for = Mock(return_value=True)
                 self.menu.locate = Mock(return_value=(170, 658))
-                self.menu.list_card_name = lambda index, frame: listed if index == 0 else ""
+                self.menu.list_card_name = lambda index, frame, listed=listed: listed if index == 0 else ""
                 self.menu.card_info = Mock(return_value=dict(name=title, prestige=0, trophies=583))
                 self.menu.lobby_trophies = Mock(return_value=583)
                 result = self.menu.select_by_name(wanted)
